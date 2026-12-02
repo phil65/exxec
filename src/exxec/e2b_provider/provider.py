@@ -1,12 +1,13 @@
 """E2B execution environment that runs code in cloud sandboxes."""
 
-import contextlib
+import shlex
 import time
 from typing import TYPE_CHECKING, Any, Self
 
 from exxec.base import ExecutionEnvironment
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
 from exxec.exceptions import NotInitializedError
+from exxec.log import get_logger
 from exxec.models import ExecutionResult
 from exxec.parse_output import get_script_path, parse_output, wrap_code
 
@@ -23,6 +24,9 @@ if TYPE_CHECKING:
     from exxec.models import Language, ServerInfo
     from exxec.process_handle import ProcessHandle
     from exxec.pty_manager import PtySize
+
+
+logger = get_logger(__name__)
 
 
 def _get_error_type(e: Exception) -> str:
@@ -101,6 +105,11 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
         # E2B sandboxes run Linux
         self._os_type = "Linux"
 
+    @property
+    def sandbox_id(self) -> str | None:
+        """E2B sandbox ID, or None before the sandbox is created."""
+        return self.sandbox.sandbox_id if self.sandbox is not None else None
+
     def _ensure_initialized(self) -> AsyncSandbox:
         """Ensure async context."""
         if self.sandbox is None:
@@ -112,19 +121,25 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
         from e2b import AsyncSandbox
 
         await super().__aenter__()
-        self.sandbox = await AsyncSandbox.create(template=self.template, timeout=int(self.timeout))
-        if self.dependencies:  # Install dependencies if specified
-            deps_str = " ".join(self.dependencies)
-            match self.language:
-                case "python":
-                    install_result = await self.sandbox.commands.run(f"pip install {deps_str}")
-                case "javascript" | "typescript":
-                    install_result = await self.sandbox.commands.run(f"npm install {deps_str}")
-                case _:
-                    install_result = None
-            if install_result and install_result.exit_code != 0:
-                # Log warning but don't fail - code might still work
-                pass
+        async with self._cleanup_on_error():
+            self.sandbox = await AsyncSandbox.create(
+                template=self.template, timeout=int(self.timeout)
+            )
+            if self.dependencies:  # Install dependencies if specified
+                argv: list[str] | None = None
+                match self.language:
+                    case "python":
+                        argv = ["pip", "install", *self.dependencies]
+                    case "javascript" | "typescript":
+                        argv = ["npm", "install", *self.dependencies]
+                if argv is not None:
+                    cmd = shlex.join(argv)
+                    install_result = await self.sandbox.commands.run(cmd)
+                    if install_result.exit_code != 0:
+                        output = "\n".join(
+                            part for part in (install_result.stdout, install_result.stderr) if part
+                        )
+                        logger.warning("%s failed: %s", cmd, output)
 
         return self
 
@@ -135,10 +150,15 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
         exc_tb: TracebackType | None,
     ) -> None:
         """Cleanup sandbox."""
-        if self.sandbox and not self.keep_alive:
-            with contextlib.suppress(Exception):
-                await self.sandbox.kill()
-        await super().__aexit__(exc_type, exc_val, exc_tb)
+        try:
+            if self.sandbox is not None and not self.keep_alive:
+                sandbox, self.sandbox = self.sandbox, None
+                try:
+                    await sandbox.kill()
+                except Exception:
+                    logger.warning("Failed to kill E2B sandbox", exc_info=True)
+        finally:
+            await super().__aexit__(exc_type, exc_val, exc_tb)
 
     def get_fs(self) -> E2BFS:
         """Return a E2BFs instance for the sandbox."""

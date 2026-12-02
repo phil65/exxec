@@ -1,12 +1,13 @@
 """Hopx execution environment that runs code in cloud VM sandboxes."""
 
-import contextlib
+import shlex
 import time
 from typing import TYPE_CHECKING, Any, Self
 
 from exxec.base import ExecutionEnvironment
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
 from exxec.exceptions import NotInitializedError
+from exxec.log import get_logger
 from exxec.models import ExecutionResult
 from exxec.parse_output import get_script_path, parse_output, wrap_code
 
@@ -22,6 +23,9 @@ if TYPE_CHECKING:
     from exxec.events import ExecutionEvent
     from exxec.hopx_provider.pty_manager import HopxPtyManager
     from exxec.models import Language, ServerInfo
+
+
+logger = get_logger(__name__)
 
 
 def _get_execution_command(language: Language, script_path: str) -> str:
@@ -100,6 +104,11 @@ class HopxExecutionEnvironment(ExecutionEnvironment):
         self._os_type = "Linux"
         self._pty_manager: HopxPtyManager | None = None
 
+    @property
+    def sandbox_id(self) -> str | None:
+        """Hopx sandbox ID, or None before the sandbox is created."""
+        return self.sandbox.sandbox_id if self.sandbox is not None else None
+
     def _ensure_initialized(self) -> AsyncSandbox:
         """Ensure the sandbox has been created."""
         if self.sandbox is None:
@@ -111,33 +120,36 @@ class HopxExecutionEnvironment(ExecutionEnvironment):
         from hopx_ai import AsyncSandbox
 
         await super().__aenter__()
+        async with self._cleanup_on_error():
+            create_kwargs: dict[str, Any] = {
+                "api_key": self.api_key,
+                "base_url": self.base_url,
+            }
+            if self.template:
+                create_kwargs["template"] = self.template
+            if self.template_id:
+                create_kwargs["template_id"] = self.template_id
+            if self.region:
+                create_kwargs["region"] = self.region
+            if self.internet_access is not None:
+                create_kwargs["internet_access"] = self.internet_access
+            if self.timeout:
+                create_kwargs["timeout_seconds"] = int(self.timeout)
+            if self.env_vars:
+                create_kwargs["env_vars"] = self.env_vars
 
-        create_kwargs: dict[str, Any] = {
-            "api_key": self.api_key,
-            "base_url": self.base_url,
-        }
-        if self.template:
-            create_kwargs["template"] = self.template
-        if self.template_id:
-            create_kwargs["template_id"] = self.template_id
-        if self.region:
-            create_kwargs["region"] = self.region
-        if self.internet_access is not None:
-            create_kwargs["internet_access"] = self.internet_access
-        if self.timeout:
-            create_kwargs["timeout_seconds"] = int(self.timeout)
-        if self.env_vars:
-            create_kwargs["env_vars"] = self.env_vars
+            self.sandbox = await AsyncSandbox.create(**create_kwargs)
 
-        self.sandbox = await AsyncSandbox.create(**create_kwargs)
-
-        if self.dependencies:
-            deps_str = " ".join(self.dependencies)
-            match self.language:
-                case "python":
-                    await self.sandbox.commands.run(f"pip install {deps_str}")
-                case "javascript" | "typescript":
-                    await self.sandbox.commands.run(f"npm install {deps_str}")
+            if self.dependencies:
+                match self.language:
+                    case "python":
+                        await self.sandbox.commands.run(
+                            shlex.join(["pip", "install", *self.dependencies])
+                        )
+                    case "javascript" | "typescript":
+                        await self.sandbox.commands.run(
+                            shlex.join(["npm", "install", *self.dependencies])
+                        )
 
         return self
 
@@ -148,10 +160,15 @@ class HopxExecutionEnvironment(ExecutionEnvironment):
         exc_tb: TracebackType | None,
     ) -> None:
         """Cleanup sandbox."""
-        if self.sandbox and not self.keep_alive:
-            with contextlib.suppress(Exception):
-                await self.sandbox.kill()
-        await super().__aexit__(exc_type, exc_val, exc_tb)
+        try:
+            if self.sandbox is not None and not self.keep_alive:
+                sandbox, self.sandbox = self.sandbox, None
+                try:
+                    await sandbox.kill()
+                except Exception:
+                    logger.warning("Failed to kill Hopx sandbox", exc_info=True)
+        finally:
+            await super().__aexit__(exc_type, exc_val, exc_tb)
 
     def get_fs(self) -> HopXFS:
         """Return a HopXFS instance for the sandbox."""

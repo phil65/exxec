@@ -1,7 +1,6 @@
 """Beam execution environment that runs code in cloud sandboxes."""
 
 import asyncio
-import contextlib
 import time
 from typing import TYPE_CHECKING, Literal, Self
 
@@ -13,6 +12,7 @@ from exxec.events import (
     ProcessErrorEvent,
     ProcessStartedEvent,
 )
+from exxec.log import get_logger
 from exxec.models import ExecutionResult
 from exxec.parse_output import parse_command, parse_output, wrap_code
 
@@ -29,6 +29,9 @@ if TYPE_CHECKING:
     from exxec.models import Language, ServerInfo
     from exxec.process_handle import ProcessHandle
     from exxec.pty_manager import PtySize
+
+
+logger = get_logger(__name__)
 
 
 class BeamExecutionEnvironment(ExecutionEnvironment):
@@ -82,6 +85,11 @@ class BeamExecutionEnvironment(ExecutionEnvironment):
         # Beam sandboxes run Linux
         self._os_type = "Linux"
 
+    @property
+    def sandbox_id(self) -> str | None:
+        """Beam sandbox container ID, or None before the sandbox is created."""
+        return self.instance.container_id if self.instance is not None else None
+
     def get_fs(self) -> BeamFS:
         """Return a BeamFS instance for the sandbox."""
         from upathtools.filesystems import BeamFS
@@ -91,18 +99,19 @@ class BeamExecutionEnvironment(ExecutionEnvironment):
 
     async def __aenter__(self) -> Self:
         """Setup Beam sandbox."""
-        await super().__aenter__()
         from beam import Sandbox
 
-        image = get_image(self.language, self.dependencies)
-        sandbox = Sandbox(
-            cpu=self.cpu,
-            memory=self.memory,
-            image=image,
-            keep_warm_seconds=self.keep_warm_seconds,
-        )
-        self.instance = sandbox.create()
-        self.validate_instance()
+        await super().__aenter__()
+        async with self._cleanup_on_error():
+            image = get_image(self.language, self.dependencies)
+            sandbox = Sandbox(
+                cpu=self.cpu,
+                memory=self.memory,
+                image=image,
+                keep_warm_seconds=self.keep_warm_seconds,
+            )
+            self.instance = sandbox.create()
+            self.validate_instance()
         return self
 
     def validate_instance(self) -> SandboxInstance:
@@ -119,10 +128,16 @@ class BeamExecutionEnvironment(ExecutionEnvironment):
         exc_tb: TracebackType | None,
     ) -> None:
         """Cleanup sandbox."""
-        if self.instance and not self.instance.terminated:
-            with contextlib.suppress(Exception):
-                self.instance.terminate()
-        await super().__aexit__(exc_type, exc_val, exc_tb)
+        try:
+            if self.instance is not None:
+                instance, self.instance = self.instance, None
+                if not getattr(instance, "terminated", False):
+                    try:
+                        instance.terminate()
+                    except Exception:
+                        logger.warning("Failed to terminate Beam sandbox", exc_info=True)
+        finally:
+            await super().__aexit__(exc_type, exc_val, exc_tb)
 
     async def execute(self, code: str) -> ExecutionResult:
         """Execute code in the Beam sandbox."""

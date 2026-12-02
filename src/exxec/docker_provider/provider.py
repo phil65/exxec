@@ -80,16 +80,22 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
         # Docker containers are always Linux
         self._os_type = "Linux"
 
+    @property
+    def sandbox_id(self) -> str | None:
+        """Docker container ID, or None before the container has started."""
+        if self.container is None:
+            return None
+        try:
+            return self.container.get_container_id()
+        except Exception:  # noqa: BLE001
+            return None
+
     async def __aenter__(self) -> Self:
         from testcontainers.core.container import DockerContainer
 
         await super().__aenter__()
-        try:
+        async with self._cleanup_on_error():
             await self._start_container(DockerContainer)
-        except BaseException as e:
-            # __aexit__ doesn't run when __aenter__ fails: no container or workdir left.
-            await asyncio.shield(self.__aexit__(type(e), e, e.__traceback__))
-            raise
         return self
 
     async def _start_container(self, container_class: type[DockerContainer]) -> None:
@@ -131,6 +137,7 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
     ) -> None:
         try:
             if container := self.container:  # Cleanup container
+                self.container = None
 
                 def stop() -> None:
                     # Files the container created in the bind mount belong to its (root)
@@ -138,15 +145,22 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
                     # find, not a glob, which can exceed the argument limit.
                     with contextlib.suppress(Exception):
                         container.exec(["find", "/workspace", "-mindepth", "1", "-delete"])
-                    with contextlib.suppress(Exception):
+                    try:
                         container.stop()
+                    except Exception:
+                        logger.warning("Failed to stop Docker container", exc_info=True)
 
                 await asyncio.shield(asyncio.to_thread(stop))
         finally:
             try:
-                if self.host_workdir:  # Cleanup host working directory
-                    with contextlib.suppress(Exception):
-                        shutil.rmtree(self.host_workdir)
+                if host_workdir := self.host_workdir:  # Cleanup host working directory
+                    self.host_workdir = None
+                    try:
+                        shutil.rmtree(host_workdir)
+                    except Exception:
+                        logger.warning(
+                            "Failed to remove Docker host workdir %s", host_workdir, exc_info=True
+                        )
             finally:
                 await super().__aexit__(exc_type, exc_val, exc_tb)
 

@@ -44,6 +44,12 @@ class FakeContainer:
     def stop(self) -> None:
         self.stopped = True
 
+    def get_container_id(self) -> str:
+        if not self.started or self.stopped:
+            msg = "Container is not started"
+            raise RuntimeError(msg)
+        return f"docker-id-{id(self)}"
+
     def exec(self, argv: list[str]) -> Any:
         self.execs.append(argv)
         result = FakeContainer.results.pop(0) if FakeContainer.results else 0
@@ -90,3 +96,11 @@ async def test_unwritable_script_is_a_failed_result_not_an_exception(fake_contai
         events = [event async for event in env.stream_code("print(1)")]
         env.host_workdir = None  # nothing for __aexit__ to remove
     assert isinstance(events[-1], ProcessErrorEvent)
+
+
+async def test_docker_sandbox_id_tracks_container_lifecycle(fake_container):
+    env = DockerExecutionEnvironment()
+    assert env.sandbox_id is None
+    async with env:
+        assert env.sandbox_id == fake_container.instances[0].get_container_id()
+    assert env.sandbox_id is None

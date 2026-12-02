@@ -1,13 +1,13 @@
 """Sprites execution environment that runs code in Fly.io cloud VMs."""
 
 import asyncio
-import contextlib
 import time
 from typing import TYPE_CHECKING, Any, Self
 
 from exxec.base import ExecutionEnvironment
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
 from exxec.exceptions import NotInitializedError
+from exxec.log import get_logger
 from exxec.models import ExecutionResult
 from exxec.parse_output import get_script_path, parse_output, wrap_code
 
@@ -23,6 +23,9 @@ if TYPE_CHECKING:
     from exxec.events import ExecutionEvent
     from exxec.models import Language, ServerInfo
     from exxec.sprites_provider.pty_manager import SpritesPtyManager
+
+
+logger = get_logger(__name__)
 
 
 def _get_execution_command(language: Language, script_path: str) -> list[str]:
@@ -111,6 +114,11 @@ class SpritesExecutionEnvironment(ExecutionEnvironment):
         self._os_type = "Linux"
         self._pty_manager: SpritesPtyManager | None = None
 
+    @property
+    def sandbox_id(self) -> str | None:
+        """Sprite name, or None before the sprite is initialized."""
+        return self.sprite.name if self.sprite is not None else None
+
     def _ensure_initialized(self) -> Sprite:
         """Ensure the sprite has been created/connected."""
         if self.sprite is None:
@@ -125,45 +133,47 @@ class SpritesExecutionEnvironment(ExecutionEnvironment):
         from sprites.types import SpriteConfig
 
         await super().__aenter__()
+        async with self._cleanup_on_error():
+            token = self.token or os.environ.get("SPRITES_TOKEN", "")
+            self.sprites_client = SpritesClient(
+                token=token,
+                base_url=self.base_url,
+                timeout=self.timeout,
+            )
 
-        token = self.token or os.environ.get("SPRITES_TOKEN", "")
-        self.sprites_client = SpritesClient(
-            token=token,
-            base_url=self.base_url,
-            timeout=self.timeout,
-        )
+            config = SpriteConfig(
+                ram_mb=self.ram_mb,
+                cpus=self.cpus,
+                region=self.region,
+                storage_gb=self.storage_gb,
+            )
 
-        config = SpriteConfig(
-            ram_mb=self.ram_mb,
-            cpus=self.cpus,
-            region=self.region,
-            storage_gb=self.storage_gb,
-        )
+            if self.name:
+                # Try to connect to existing sprite, create if not found
+                try:
+                    self.sprite = await _run_in_thread(self.sprites_client.get_sprite, self.name)
+                except Exception:  # noqa: BLE001
+                    self.sprite = await _run_in_thread(
+                        self.sprites_client.create_sprite, self.name, config
+                    )
+                    self._auto_created = True
+            else:
+                # Auto-generate name and create
+                import uuid
 
-        if self.name:
-            # Try to connect to existing sprite, create if not found
-            try:
-                self.sprite = await _run_in_thread(self.sprites_client.get_sprite, self.name)
-            except Exception:  # noqa: BLE001
+                self.name = f"exxec-{uuid.uuid4().hex[:8]}"
                 self.sprite = await _run_in_thread(
                     self.sprites_client.create_sprite, self.name, config
                 )
                 self._auto_created = True
-        else:
-            # Auto-generate name and create
-            import uuid
 
-            self.name = f"exxec-{uuid.uuid4().hex[:8]}"
-            self.sprite = await _run_in_thread(self.sprites_client.create_sprite, self.name, config)
-            self._auto_created = True
-
-        # Install dependencies if specified
-        if self.dependencies:
-            match self.language:
-                case "python":
-                    await self._run_command_async("pip", "install", *self.dependencies)
-                case "javascript" | "typescript":
-                    await self._run_command_async("npm", "install", *self.dependencies)
+            # Install dependencies if specified
+            if self.dependencies:
+                match self.language:
+                    case "python":
+                        await self._run_command_async("pip", "install", *self.dependencies)
+                    case "javascript" | "typescript":
+                        await self._run_command_async("npm", "install", *self.dependencies)
 
         return self
 
@@ -174,13 +184,22 @@ class SpritesExecutionEnvironment(ExecutionEnvironment):
         exc_tb: TracebackType | None,
     ) -> None:
         """Cleanup sprite."""
-        if self.sprite and not self.keep_alive and self._auto_created:
-            with contextlib.suppress(Exception):
-                await _run_in_thread(self.sprite.delete)
-        if self.sprites_client:
-            with contextlib.suppress(Exception):
-                await _run_in_thread(self.sprites_client.close)
-        await super().__aexit__(exc_type, exc_val, exc_tb)
+        try:
+            if self.sprite is not None:
+                sprite, self.sprite = self.sprite, None
+                if not self.keep_alive and self._auto_created:
+                    try:
+                        await _run_in_thread(sprite.delete)
+                    except Exception:
+                        logger.warning("Failed to delete Sprite", exc_info=True)
+            if self.sprites_client is not None:
+                client, self.sprites_client = self.sprites_client, None
+                try:
+                    await _run_in_thread(client.close)
+                except Exception:
+                    logger.warning("Failed to close Sprites client", exc_info=True)
+        finally:
+            await super().__aexit__(exc_type, exc_val, exc_tb)
 
     async def _run_command_async(self, *args: str, **kwargs: Any) -> Any:
         """Run a sprite command in a thread."""

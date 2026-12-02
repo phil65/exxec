@@ -1,6 +1,5 @@
 """Vercel sandbox execution environment that runs code in cloud sandboxes."""
 
-import contextlib
 import subprocess
 import time
 from typing import TYPE_CHECKING, Self
@@ -10,10 +9,12 @@ from exxec.base import ExecutionEnvironment
 from exxec.command_line import with_timeout
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
 from exxec.exceptions import NotInitializedError
+from exxec.log import get_logger
 from exxec.models import ExecutionResult
 from exxec.parse_output import get_script_path, parse_output, wrap_code
 
 
+logger = get_logger(__name__)
 # Vercel API minimum timeout requirement
 MIN_TIMEOUT_SECONDS = 1
 DEFAULT_TIMEOUT_SECONDS = 60
@@ -107,6 +108,11 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
         self._client: SandboxClient | None = None
         self._create_operation: CreateSandboxOperation | None = None
 
+    @property
+    def sandbox_id(self) -> str | None:
+        """Vercel sandbox name, or None before the sandbox is created."""
+        return self.sandbox.name if self.sandbox is not None else None
+
     def _ensure_initialized(self) -> Sandbox:
         """Validate that the environment is properly initialized.
 
@@ -126,30 +132,34 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
 
         # Start tool server via base class
         await super().__aenter__()
-        if self.token and self.project_id and self.team_id:
-            options = SandboxServiceOptions(credentials_factory=self._get_credentials)
-            self._client = SandboxClient.create(options=options)
-        else:
-            self._client = SandboxClient.create()
-        self._create_operation = self._client.create_sandbox(
-            image=self.image,
-            ports=self.ports,
-            execution_time_limit=self.timeout,
-            resources=self.resources,
-        )
-        self.sandbox = await self._create_operation.__aenter__()
+        async with self._cleanup_on_error():
+            if self.token and self.project_id and self.team_id:
+                options = SandboxServiceOptions(credentials_factory=self._get_credentials)
+                self._client = SandboxClient.create(options=options)
+            else:
+                self._client = SandboxClient.create()
+            self._create_operation = self._client.create_sandbox(
+                image=self.image,
+                ports=self.ports,
+                execution_time_limit=self.timeout,
+                resources=self.resources,
+            )
+            self.sandbox = await self._create_operation.__aenter__()
 
-        # Install Python dependencies if specified
-        if self.dependencies and self.language == "python":
-            try:
-                args = ["install", *self.dependencies]
-                install_result = await self.sandbox.run_command("pip", args)
-                if install_result.returncode != 0:
-                    # Log warning but don't fail - code might still work
-                    pass
-            except Exception:  # noqa: BLE001
-                # Log warning but don't fail - code might still work
-                pass
+            # Install Python dependencies if specified
+            if self.dependencies and self.language == "python":
+                try:
+                    args = ["install", *self.dependencies]
+                    install_result = await self.sandbox.run_command("pip", args)
+                    if install_result.returncode != 0:
+                        output = (install_result.stderr or install_result.stdout or b"").decode(
+                            errors="replace"
+                        )
+                        logger.warning("pip %s failed: %s", " ".join(args), output)
+                except Exception:
+                    logger.warning(
+                        "Failed to install Vercel dependencies %s", self.dependencies, exc_info=True
+                    )
 
         return self
 
@@ -160,16 +170,22 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
         exc_tb: TracebackType | None,
     ) -> None:
         """Cleanup sandbox."""
-        if self._create_operation:
-            with contextlib.suppress(Exception):
-                await self._create_operation.__aexit__(exc_type, exc_val, exc_tb)
-            self._create_operation = None
-            self.sandbox = None
-        if self._client:
-            await self._client.aclose()
-            self._client = None
-
-        await super().__aexit__(exc_type, exc_val, exc_tb)
+        try:
+            if self._create_operation is not None:
+                op, self._create_operation = self._create_operation, None
+                self.sandbox = None
+                try:
+                    await op.__aexit__(exc_type, exc_val, exc_tb)
+                except Exception:
+                    logger.warning("Failed to tear down Vercel sandbox", exc_info=True)
+            if self._client is not None:
+                client, self._client = self._client, None
+                try:
+                    await client.aclose()
+                except Exception:
+                    logger.warning("Failed to close Vercel client", exc_info=True)
+        finally:
+            await super().__aexit__(exc_type, exc_val, exc_tb)
 
     async def _get_credentials(self) -> SandboxCredentials:
         from vercel.sandbox import SandboxCredentials

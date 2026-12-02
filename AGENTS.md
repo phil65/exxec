@@ -12,10 +12,12 @@ the filesystem through fsspec. `exxec_config` provides pydantic configs that bui
 ## Architecture
 
 - `src/exxec/base.py`: `ExecutionEnvironment` ABC, the core abstraction. Async context
-  manager (`__aenter__` sets up the sandbox, `__aexit__` tears it down). Abstract
-  `execute()`, `stream_code()`, `stream_command()`; optional `spawn()` (gated by the
-  `supports_spawn` / `supports_pty` ClassVars), `get_fs()`, `process_manager`,
-  `get_pty_manager()`, file helpers.
+  manager (`__aenter__` sets up the sandbox using `_cleanup_on_error()` to roll back
+  partially initialised resources via a shielded `__aexit__` on error or cancellation,
+  and `__aexit__` tears it down). Exposes read-only `sandbox_id` (backend sandbox ID
+  when addressable, else `None`). Abstract `execute()`, `stream_code()`,
+  `stream_command()`; optional `spawn()` (gated by the `supports_spawn` / `supports_pty`
+  ClassVars), `get_fs()`, `process_manager`, `get_pty_manager()`, file helpers.
 - `src/exxec/<name>_provider/`: one package per backend, each with `provider.py`
   (the `XxxExecutionEnvironment` subclass), usually `process_handle.py` (the provider's
   `ProcessHandle` for `spawn()`), sometimes `helpers.py`, `pty_manager.py`, `process_manager.py`.

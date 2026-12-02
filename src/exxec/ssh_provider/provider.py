@@ -10,6 +10,7 @@ from exxec.base import ExecutionEnvironment
 from exxec.command_line import build_remote_command_line, with_timeout
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
 from exxec.exceptions import NotInitializedError
+from exxec.log import get_logger
 from exxec.models import ExecutionResult
 from exxec.parse_output import wrap_command
 
@@ -27,6 +28,9 @@ if TYPE_CHECKING:
     from exxec.models import Language, ServerInfo
     from exxec.process_handle import ProcessHandle
     from exxec.pty_manager import PtySize
+
+
+logger = get_logger(__name__)
 
 
 class _AsyncClosable(Protocol):
@@ -144,13 +148,8 @@ class SshExecutionEnvironment(ExecutionEnvironment):
         # Create and enter the asyncssh connection context manager
         self._connection_cm = asyncssh.connect(**self.connect_kwargs)
         self.connection = await self._connection_cm.__aenter__()
-        try:
+        async with self._cleanup_on_error():
             await self._set_up()
-        except BaseException as e:
-            # Don't leak the connection (or the temp dir) when setup fails.
-            with contextlib.suppress(Exception):
-                await self.__aexit__(type(e), e, e.__traceback__)
-            raise
         return self
 
     async def _set_up(self) -> None:
@@ -196,12 +195,23 @@ class SshExecutionEnvironment(ExecutionEnvironment):
                 try:
                     # Clean up temporary working directory if we created it
                     if not self.cwd and self._remote_work_dir:
-                        await self.run(f"rm -rf {self._work_dir_arg}")
+                        try:
+                            await self.run(f"rm -rf {self._work_dir_arg}")
+                        except Exception:
+                            logger.warning("Failed to remove remote workdir", exc_info=True)
+                        finally:
+                            self._remote_work_dir = None
                 finally:
                     cm, self._connection_cm = self._connection_cm, None
                     self.connection = None
-                    await cm.__aexit__(exc_type, exc_val, exc_tb)
-            await self._close_fs()
+                    try:
+                        await cm.__aexit__(exc_type, exc_val, exc_tb)
+                    except Exception:
+                        logger.warning("Failed to close SSH connection", exc_info=True)
+            try:
+                await self._close_fs()
+            except Exception:
+                logger.warning("Failed to close SSH filesystem", exc_info=True)
         finally:
             await super().__aexit__(exc_type, exc_val, exc_tb)
 

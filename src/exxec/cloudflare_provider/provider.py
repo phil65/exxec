@@ -1,6 +1,5 @@
 """Cloudflare sandbox execution environment using Cloudflare Workers HTTP API."""
 
-import contextlib
 import re
 import shlex
 import time
@@ -12,6 +11,7 @@ import anyenv
 from exxec.base import ExecutionEnvironment
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
 from exxec.exceptions import NotInitializedError
+from exxec.log import get_logger
 from exxec.models import ExecutionResult
 from exxec.parse_output import get_script_path, parse_output, wrap_code
 
@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from exxec.models import Language, ServerInfo
 
 
+logger = get_logger(__name__)
 _ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _HTTP_ERROR_THRESHOLD = 400
 _HTTP_NOT_FOUND = 404
@@ -115,8 +116,14 @@ class CloudflareExecutionEnvironment(ExecutionEnvironment):
         self.timeout = timeout
         self.language: Language = language
         self._client: httpx2.AsyncClient | None = None
+        self._session_created = False
         # Cloudflare sandboxes run Linux
         self._os_type = "Linux"
+
+    @property
+    def sandbox_id(self) -> str | None:
+        """Cloudflare sandbox session ID, or None before the session is created."""
+        return self.session_id if self._session_created else None
 
     def _get_headers(self) -> dict[str, str]:
         """Build HTTP headers for API requests."""
@@ -171,28 +178,29 @@ class CloudflareExecutionEnvironment(ExecutionEnvironment):
 
     async def __aenter__(self) -> Self:
         """Setup Cloudflare sandbox session."""
-        await super().__aenter__()
         import httpx2
 
-        self._client = httpx2.AsyncClient(timeout=httpx2.Timeout(self.timeout))
+        await super().__aenter__()
+        async with self._cleanup_on_error():
+            self._client = httpx2.AsyncClient(timeout=httpx2.Timeout(self.timeout))
 
-        # Create the session
-        payload: dict[str, Any] = {
-            "id": self.session_id,
-            "env": self.env_vars or {},
-            "cwd": self.cwd or "/workspace",
-            "isolation": True,
-        }
-        await self._post("/api/session/create", payload=payload)
+            # Create the session
+            payload: dict[str, Any] = {
+                "id": self.session_id,
+                "env": self.env_vars or {},
+                "cwd": self.cwd or "/workspace",
+                "isolation": True,
+            }
+            await self._post("/api/session/create", payload=payload)
+            self._session_created = True
 
-        # Install dependencies
-        if self.dependencies:
-            deps_str = " ".join(self.dependencies)
-            match self.language:
-                case "python":
-                    await self._execute_raw(f"pip install {deps_str}")
-                case "javascript" | "typescript":
-                    await self._execute_raw(f"npm install {deps_str}")
+            # Install dependencies
+            if self.dependencies:
+                match self.language:
+                    case "python":
+                        await self._execute_raw(shlex.join(["pip", "install", *self.dependencies]))
+                    case "javascript" | "typescript":
+                        await self._execute_raw(shlex.join(["npm", "install", *self.dependencies]))
 
         return self
 
@@ -203,19 +211,27 @@ class CloudflareExecutionEnvironment(ExecutionEnvironment):
         exc_tb: TracebackType | None,
     ) -> None:
         """Cleanup sandbox session."""
-        if self._client:
-            with contextlib.suppress(Exception):
-                # Kill all processes in the session
-                url = f"{self.base_url}/api/process/kill-all"
-                await self._client.delete(
-                    url,
-                    params={"session": self.session_id},
-                    headers=self._get_headers(),
-                )
-            with contextlib.suppress(Exception):
-                await self._client.aclose()
-            self._client = None
-        await super().__aexit__(exc_type, exc_val, exc_tb)
+        try:
+            if self._client is not None:
+                client, self._client = self._client, None
+                session_created, self._session_created = self._session_created, False
+                if session_created:
+                    try:
+                        # Kill all processes in the session
+                        url = f"{self.base_url}/api/process/kill-all"
+                        await client.delete(
+                            url,
+                            params={"session": self.session_id},
+                            headers=self._get_headers(),
+                        )
+                    except Exception:
+                        logger.warning("Failed to kill Cloudflare sandbox processes", exc_info=True)
+                try:
+                    await client.aclose()
+                except Exception:
+                    logger.warning("Failed to close Cloudflare HTTP client", exc_info=True)
+        finally:
+            await super().__aexit__(exc_type, exc_val, exc_tb)
 
     async def _execute_raw(self, command: str) -> dict[str, Any]:
         """Execute a raw command in the sandbox, returning the API response."""

@@ -1,12 +1,16 @@
 """Base execution environment interface."""
 
 from abc import ABC, abstractmethod
+import asyncio
+import contextlib
 import os
 from typing import TYPE_CHECKING, ClassVar, Literal, Self
 
+from exxec.log import get_logger
+
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator
     from contextlib import AbstractAsyncContextManager
     from types import TracebackType
     from typing import Any
@@ -21,6 +25,9 @@ if TYPE_CHECKING:
     from exxec.spawn_pty_manager import SpawnPtyManager
 
 
+logger = get_logger(__name__)
+# Strong references for shielded rollback tasks so a second cancellation cannot GC them mid-run.
+_cleanups: set[asyncio.Task[None]] = set()
 OSType = Literal["Windows", "Darwin", "Linux"]
 
 
@@ -66,6 +73,7 @@ class ExecutionEnvironment(ABC):
         self._process_manager: ProcessManagerProtocol | None = None
         self._spawn_pty_manager: SpawnPtyManager | None = None
         self._os_type: OSType | None = None
+        self._lifespan_entered = False
 
     def get_env(self) -> dict[str, str] | None:
         """Get environment variables, optionally merged with os.environ.
@@ -85,15 +93,56 @@ class ExecutionEnvironment(ABC):
         # Start tool server if provided
         if self.lifespan_handler:
             self.server_info = await self.lifespan_handler.__aenter__()
+            self._lifespan_entered = True
         # Detect OS type if not already set by subclass
         if self._os_type is None:
             try:
                 self._os_type = await self._detect_os_type()
             except BaseException as e:
-                if self.lifespan_handler:
-                    await self.lifespan_handler.__aexit__(type(e), e, e.__traceback__)
+                if self.lifespan_handler and self._lifespan_entered:
+                    self._lifespan_entered = False
+                    await self._run_shielded_cleanup(
+                        self.lifespan_handler.__aexit__(type(e), e, e.__traceback__),
+                        "Lifespan cleanup failed after %s.__aenter__ error",
+                    )
                 raise
         return self
+
+    async def _run_shielded_cleanup(
+        self,
+        coro: Any,
+        message: str,
+    ) -> None:
+        """Run a cleanup coroutine shielded from cancellation, suppressing and logging errors."""
+
+        async def _run() -> None:
+            try:
+                await coro
+            except Exception:
+                logger.warning(message, type(self).__name__, exc_info=True)
+
+        task = asyncio.ensure_future(_run())
+        _cleanups.add(task)
+        task.add_done_callback(_cleanups.discard)
+        await asyncio.shield(task)
+
+    @contextlib.asynccontextmanager
+    async def _cleanup_on_error(self) -> AsyncGenerator[None]:
+        """Tear down via `__aexit__` if setup raises or is cancelled.
+
+        Python does not call `__aexit__` when `__aenter__` fails. Wrap
+        post-acquisition setup steps with this context manager so any failure
+        or cancellation runs `__aexit__` (shielded from cancellation) without
+        masking the original exception.
+        """
+        try:
+            yield
+        except BaseException as exc:
+            await self._run_shielded_cleanup(
+                self.__aexit__(type(exc), exc, exc.__traceback__),
+                "Cleanup failed after %s.__aenter__ error",
+            )
+            raise
 
     async def __aexit__(
         self,
@@ -111,8 +160,19 @@ class ExecutionEnvironment(ABC):
                 await self._spawn_pty_manager.cleanup()
         finally:
             # Cleanup server if provided, even if the cleanup above failed
-            if self.lifespan_handler:
+            if self.lifespan_handler and self._lifespan_entered:
+                self._lifespan_entered = False
                 await self.lifespan_handler.__aexit__(exc_type, exc_val, exc_tb)
+
+    @property
+    def sandbox_id(self) -> str | None:
+        """The backend's own ID for the sandbox, or None if unavailable.
+
+        Allows a supervisor outside this process to address the sandbox with
+        the vendor's CLI/API (e.g. ``docker rm -f``) or reattach to it. Returns
+        ``None`` when there is nothing to address or before ``__aenter__``.
+        """
+        return None
 
     @property
     def process_manager(self) -> ProcessManagerProtocol:

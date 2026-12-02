@@ -1,6 +1,5 @@
 """Modal execution environment that runs code in serverless sandboxes."""
 
-import contextlib
 import time
 from typing import TYPE_CHECKING, Any, Self
 
@@ -9,6 +8,7 @@ import anyenv
 from exxec.base import ExecutionEnvironment
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
 from exxec.exceptions import NotInitializedError
+from exxec.log import get_logger
 from exxec.models import ExecutionResult
 from exxec.parse_output import get_script_path, parse_command, parse_output, wrap_code
 
@@ -27,6 +27,9 @@ if TYPE_CHECKING:
     from exxec.models import Language, ServerInfo
     from exxec.process_handle import ProcessHandle
     from exxec.pty_manager import PtySize
+
+
+logger = get_logger(__name__)
 
 
 def _get_execution_command(language: Language, script_path: str) -> list[str]:
@@ -116,6 +119,11 @@ class ModalExecutionEnvironment(ExecutionEnvironment):
         # Modal sandboxes run Linux
         self._os_type = "Linux"
 
+    @property
+    def sandbox_id(self) -> str | None:
+        """Modal sandbox object ID, or None before the sandbox is created."""
+        return self.sandbox.object_id if self.sandbox is not None else None
+
     def _ensure_initialized(self) -> Sandbox:
         """Validate that the environment is properly initialized.
 
@@ -131,46 +139,46 @@ class ModalExecutionEnvironment(ExecutionEnvironment):
 
     async def __aenter__(self) -> Self:
         """Setup Modal sandbox."""
-        # Start tool server via base class
-        await super().__aenter__()
-
         import modal
 
-        self.app = modal.App.lookup(self.app_name, create_if_missing=True)
+        # Start tool server via base class
+        await super().__aenter__()
+        async with self._cleanup_on_error():
+            self.app = modal.App.lookup(self.app_name, create_if_missing=True)
 
-        # Use default image if none provided
-        if self.image is None:
-            match self.language:
-                case "python":
-                    base_image = modal.Image.debian_slim().pip_install("python", "pip")
-                    if self.dependencies:
-                        self.image = base_image.pip_install(*self.dependencies)
-                    else:
-                        self.image = base_image
-                case "javascript":
-                    self.image = modal.Image.debian_slim().apt_install("nodejs", "npm")
-                case "typescript":
-                    self.image = (
-                        modal.Image
-                        .debian_slim()
-                        .apt_install("nodejs", "npm")
-                        .run_commands("npm install -g typescript ts-node")
-                    )
-                case _:
-                    self.image = modal.Image.debian_slim().pip_install("python", "pip")
-        # Create sandbox with configuration
-        self.sandbox = await modal.Sandbox.create.aio(
-            app=self.app,
-            image=self.image,
-            timeout=self.timeout,
-            workdir=self.workdir,
-            volumes=self.volumes,
-            secrets=self.secrets,
-            cpu=self.cpu,
-            memory=self.memory,
-            gpu=self.gpu,
-            idle_timeout=self.idle_timeout,
-        )
+            # Use default image if none provided
+            if self.image is None:
+                match self.language:
+                    case "python":
+                        base_image = modal.Image.debian_slim().pip_install("python", "pip")
+                        if self.dependencies:
+                            self.image = base_image.pip_install(*self.dependencies)
+                        else:
+                            self.image = base_image
+                    case "javascript":
+                        self.image = modal.Image.debian_slim().apt_install("nodejs", "npm")
+                    case "typescript":
+                        self.image = (
+                            modal.Image
+                            .debian_slim()
+                            .apt_install("nodejs", "npm")
+                            .run_commands("npm install -g typescript ts-node")
+                        )
+                    case _:
+                        self.image = modal.Image.debian_slim().pip_install("python", "pip")
+            # Create sandbox with configuration
+            self.sandbox = await modal.Sandbox.create.aio(
+                app=self.app,
+                image=self.image,
+                timeout=self.timeout,
+                workdir=self.workdir,
+                volumes=self.volumes,
+                secrets=self.secrets,
+                cpu=self.cpu,
+                memory=self.memory,
+                gpu=self.gpu,
+                idle_timeout=self.idle_timeout,
+            )
         return self
 
     async def __aexit__(
@@ -180,11 +188,15 @@ class ModalExecutionEnvironment(ExecutionEnvironment):
         exc_tb: TracebackType | None,
     ) -> None:
         """Cleanup sandbox."""
-        if self.sandbox:
-            with contextlib.suppress(Exception):
-                await self.sandbox.terminate.aio()
-
-        await super().__aexit__(exc_type, exc_val, exc_tb)
+        try:
+            if self.sandbox is not None:
+                sandbox, self.sandbox = self.sandbox, None
+                try:
+                    await sandbox.terminate.aio()
+                except Exception:
+                    logger.warning("Failed to terminate Modal sandbox", exc_info=True)
+        finally:
+            await super().__aexit__(exc_type, exc_val, exc_tb)
 
     async def send(self, message: str) -> None:
         """Test the Modal environment."""

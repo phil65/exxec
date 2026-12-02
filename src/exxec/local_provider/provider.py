@@ -186,28 +186,35 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
     async def __aenter__(self) -> Self:
         # Start tool server via base class
         await super().__aenter__()
-
-        # Install dependencies if specified and in isolated mode
-        if self.isolated and self.dependencies and self.language == "python" and self.executable:
-            # Into the interpreter that runs the code. The dependency list is the
-            # environment's own configuration, so this runs outside a sandbox.
-            argv = [self.executable, "-m", "pip", "install", *self.dependencies]
-            try:
-                process = await create_process(
-                    *argv, stdout="pipe", stderr="pipe", start_new_session=NEW_SESSION
-                )
-                self._track_group(process.pid)
+        async with self._cleanup_on_error():
+            # Install dependencies if specified and in isolated mode
+            if (
+                self.isolated
+                and self.dependencies
+                and self.language == "python"
+                and self.executable
+            ):
+                # Into the interpreter that runs the code. The dependency list is the
+                # environment's own configuration, so this runs outside a sandbox.
+                argv = [self.executable, "-m", "pip", "install", *self.dependencies]
                 try:
-                    _, stderr = await asyncio.wait_for(
-                        process.communicate(), timeout=self.default_command_timeout
+                    process = await create_process(
+                        *argv, stdout="pipe", stderr="pipe", start_new_session=NEW_SESSION
                     )
-                finally:
-                    await _kill_process_group(process)
-                if process.returncode:
-                    logger.warning("Installing %s failed: %s", self.dependencies, _decode(stderr))
-            except Exception as e:  # noqa: BLE001
-                # Don't fail: the code might still work
-                logger.warning("Installing %s failed: %s", self.dependencies, e)
+                    self._track_group(process.pid)
+                    try:
+                        _, stderr = await asyncio.wait_for(
+                            process.communicate(), timeout=self.default_command_timeout
+                        )
+                    finally:
+                        await _kill_process_group(process)
+                    if process.returncode:
+                        logger.warning(
+                            "Installing %s failed: %s", self.dependencies, _decode(stderr)
+                        )
+                except Exception as e:  # noqa: BLE001
+                    # Don't fail: the code might still work
+                    logger.warning("Installing %s failed: %s", self.dependencies, e)
         return self
 
     async def __aexit__(

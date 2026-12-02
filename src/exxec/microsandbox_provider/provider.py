@@ -1,7 +1,7 @@
 """Microsandbox execution environment that runs code in lightweight sandboxes."""
 
 import asyncio
-import contextlib
+import shlex
 import time
 from typing import TYPE_CHECKING, Self
 import uuid
@@ -10,6 +10,7 @@ from exxec.base import ExecutionEnvironment
 from exxec.command_line import build_remote_command_line, with_timeout
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
 from exxec.exceptions import NotInitializedError
+from exxec.log import get_logger
 from exxec.models import ExecutionResult
 
 
@@ -25,6 +26,9 @@ if TYPE_CHECKING:
     from exxec.models import Language, ServerInfo
     from exxec.process_handle import ProcessHandle
     from exxec.pty_manager import PtySize
+
+
+logger = get_logger(__name__)
 
 
 def _inject_env_vars_to_code(env_vars: dict[str, str], code: str) -> str:
@@ -104,6 +108,11 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
         # Microsandbox runs Linux containers
         self._os_type = "Linux"
 
+    @property
+    def sandbox_id(self) -> str | None:
+        """Microsandbox name, or None before the sandbox is created."""
+        return self.sandbox.name if self.sandbox is not None else None
+
     def _ensure_initialized(self) -> Sandbox:
         """Validate that the environment is properly initialized.
 
@@ -123,25 +132,26 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
         from microsandbox import Sandbox
 
         await super().__aenter__()
-        self.sandbox = await asyncio.wait_for(
-            Sandbox.create(
-                f"{self.namespace}-{uuid.uuid4().hex[:12]}",
-                image=self.image or DEFAULT_IMAGES.get(self.language, DEFAULT_IMAGES["python"]),
-                memory=self.memory,
-                cpus=self.cpus,
-                workdir=self.cwd,
-                # Only the configured variables: the host environment is meaningless in the VM.
-                env=self.env_vars or None,
-                ephemeral=True,
-            ),
-            timeout=self.timeout,
-        )
-        if self.dependencies and self.language == "python":
-            deps_str = " ".join(self.dependencies)
-            install_result = await self.sandbox.shell(f"pip install {deps_str}")
-            if install_result.exit_code != 0:
-                # Log warning but don't fail - code might still work
-                pass
+        async with self._cleanup_on_error():
+            self.sandbox = await asyncio.wait_for(
+                Sandbox.create(
+                    f"{self.namespace}-{uuid.uuid4().hex[:12]}",
+                    image=self.image or DEFAULT_IMAGES.get(self.language, DEFAULT_IMAGES["python"]),
+                    memory=self.memory,
+                    cpus=self.cpus,
+                    workdir=self.cwd,
+                    # Only the configured variables: the host environment is meaningless in the VM.
+                    env=self.env_vars or None,
+                    ephemeral=True,
+                ),
+                timeout=self.timeout,
+            )
+            if self.dependencies and self.language == "python":
+                cmd = shlex.join(["pip", "install", *self.dependencies])
+                install_result = await self.sandbox.shell(cmd)
+                if install_result.exit_code != 0:
+                    output = install_result.stderr_text or install_result.stdout_text or ""
+                    logger.warning("%s failed: %s", cmd, output)
 
         return self
 
@@ -152,11 +162,15 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
         exc_tb: TracebackType | None,
     ) -> None:
         """Cleanup sandbox."""
-        if self.sandbox:
-            with contextlib.suppress(Exception):
-                await self.sandbox.stop()
-
-        await super().__aexit__(exc_type, exc_val, exc_tb)
+        try:
+            if self.sandbox is not None:
+                sandbox, self.sandbox = self.sandbox, None
+                try:
+                    await sandbox.stop()
+                except Exception:
+                    logger.warning("Failed to stop Microsandbox", exc_info=True)
+        finally:
+            await super().__aexit__(exc_type, exc_val, exc_tb)
 
     async def spawn(
         self,

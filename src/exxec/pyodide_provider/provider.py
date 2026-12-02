@@ -12,6 +12,7 @@ from upathtools.filesystems.sandbox_filesystems.pyodide_fs import PyodideFS, bui
 
 from exxec.base import ExecutionEnvironment
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
+from exxec.log import get_logger
 from exxec.models import ExecutionResult
 
 
@@ -24,6 +25,9 @@ if TYPE_CHECKING:
 
     from exxec.events import ExecutionEvent
     from exxec.models import ServerInfo
+
+
+logger = get_logger(__name__)
 
 
 class PyodideExecutionEnvironment(ExecutionEnvironment):
@@ -98,6 +102,7 @@ class PyodideExecutionEnvironment(ExecutionEnvironment):
         self.deno_executable = deno_executable or shutil.which("deno")
 
         self._process: asyncio.subprocess.Process | None = None
+        self._ready = False
         self._request_id = 0
         self._lock = asyncio.Lock()
         # Pyodide emulates a Linux-like environment
@@ -108,36 +113,34 @@ class PyodideExecutionEnvironment(ExecutionEnvironment):
         import anyenv
 
         await super().__aenter__()
-        if not self.deno_executable:
-            msg = "Deno executable not found. Install from https://deno.land"
-            raise RuntimeError(msg)
-        cmd = build_command(
-            self.deno_executable,
-            allow_net=self.allow_net,
-            allow_read=self.allow_read,
-            allow_write=self.allow_write,
-            allow_env=self.allow_env,
-            allow_run=self.allow_run,
-            allow_ffi=self.allow_ffi,
-        )
-        self._process = await create_process(*cmd, stdin="pipe", stdout="pipe", stderr="pipe")
-        # Wait for ready signal
-        try:
-            ready_line = await asyncio.wait_for(self._read_line(), timeout=self.startup_timeout)
+        async with self._cleanup_on_error():
+            if not self.deno_executable:
+                msg = "Deno executable not found. Install from https://deno.land"
+                raise RuntimeError(msg)
+            cmd = build_command(
+                self.deno_executable,
+                allow_net=self.allow_net,
+                allow_read=self.allow_read,
+                allow_write=self.allow_write,
+                allow_env=self.allow_env,
+                allow_run=self.allow_run,
+                allow_ffi=self.allow_ffi,
+            )
+            self._process = await create_process(*cmd, stdin="pipe", stdout="pipe", stderr="pipe")
+            # Wait for ready signal
+            try:
+                ready_line = await asyncio.wait_for(self._read_line(), timeout=self.startup_timeout)
+            except TimeoutError as e:
+                msg = f"Pyodide initialization timed out after {self.startup_timeout}s"
+                raise RuntimeError(msg) from e
             ready_msg = anyenv.load_json(ready_line, return_type=dict)
             if not ready_msg.get("ready"):
                 msg = f"Unexpected startup message: {ready_msg}"
-                raise RuntimeError(msg)  # noqa: TRY301
-        except TimeoutError as e:
-            await self._kill_process()
-            msg = f"Pyodide initialization timed out after {self.startup_timeout}s"
-            raise RuntimeError(msg) from e
-        except Exception:
-            await self._kill_process()
-            raise
-        # Pre-install dependencies if specified
-        if self.dependencies:
-            await self._send_request("install", {"packages": self.dependencies})
+                raise RuntimeError(msg)
+            self._ready = True
+            # Pre-install dependencies if specified
+            if self.dependencies:
+                await self._send_request("install", {"packages": self.dependencies})
 
         return self
 
@@ -148,23 +151,35 @@ class PyodideExecutionEnvironment(ExecutionEnvironment):
         exc_tb: TracebackType | None,
     ) -> None:
         """Shutdown the Deno/Pyodide server."""
-        if self._process and self._process.returncode is None:
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(self._send_request("shutdown", {}), timeout=5.0)
-            await self._kill_process()
-
-        await super().__aexit__(exc_type, exc_val, exc_tb)
+        try:
+            ready, self._ready = self._ready, False
+            if self._process is not None:
+                if ready and self._process.returncode is None:
+                    try:
+                        await asyncio.wait_for(self._send_request("shutdown", {}), timeout=5.0)
+                    except Exception:
+                        logger.warning("Failed to send Pyodide shutdown request", exc_info=True)
+                await self._kill_process()
+        finally:
+            await super().__aexit__(exc_type, exc_val, exc_tb)
 
     async def _kill_process(self) -> None:
         """Forcefully kill the subprocess."""
-        if self._process:
+        if self._process is not None:
+            process, self._process = self._process, None
+            if process.returncode is not None:
+                return
             try:
-                self._process.terminate()
-                await asyncio.wait_for(self._process.wait(), timeout=2.0)
-            except TimeoutError:
-                self._process.kill()
-                await self._process.wait()
-            self._process = None
+                with contextlib.suppress(ProcessLookupError):
+                    process.terminate()
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=2.0)
+                except TimeoutError:
+                    with contextlib.suppress(ProcessLookupError):
+                        process.kill()
+                    await process.wait()
+            except Exception:
+                logger.warning("Failed to terminate Pyodide process", exc_info=True)
 
     async def _read_line(self) -> str:
         """Read a single line from stdout."""

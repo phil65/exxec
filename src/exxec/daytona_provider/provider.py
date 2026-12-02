@@ -3,12 +3,14 @@
 import asyncio
 import contextlib
 import os
+import shlex
 import time
 from typing import TYPE_CHECKING, Any, Self
 
 from exxec.base import ExecutionEnvironment
 from exxec.daytona_provider.helpers import convert_language
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
+from exxec.log import get_logger
 from exxec.models import ExecutionResult
 from exxec.parse_output import parse_output, wrap_python_code
 
@@ -28,6 +30,7 @@ if TYPE_CHECKING:
     from exxec.pty_manager import PtySize
 
 
+logger = get_logger(__name__)
 DEFAULT_DAYTONA_API_URL = "https://app.daytona.io/api"
 DAYTONA_SSH_HOST = "ssh.app.daytona.io"
 """Daytona's SSH gateway (token as username)."""
@@ -111,6 +114,11 @@ class DaytonaExecutionEnvironment(ExecutionEnvironment):
         self._ssh_lock = asyncio.Lock()
 
     @property
+    def sandbox_id(self) -> str | None:
+        """Daytona sandbox ID, or None before the sandbox is created."""
+        return self._sandbox.id if self._sandbox is not None else None
+
+    @property
     def sandbox(self) -> AsyncSandbox:
         """Return the initialized sandbox."""
         assert self._sandbox is not None, "Sandbox not initialized"
@@ -118,21 +126,22 @@ class DaytonaExecutionEnvironment(ExecutionEnvironment):
 
     async def __aenter__(self) -> Self:
         """Setup Daytona client and create sandbox."""
-        await super().__aenter__()
         from daytona.common.daytona import (
             CreateSandboxFromImageParams,
         )
 
-        language = convert_language(self.language)
-        params = CreateSandboxFromImageParams(image=self.image, language=language)
-        self._sandbox = await self.daytona.create(params)
-        await self.sandbox.start(timeout=self.timeout)
-        if self.dependencies and self.language == "python":
-            deps_str = " ".join(self.dependencies)
-            result = await self.sandbox.process.exec(f"pip install {deps_str}")
-            if result.exit_code != 0:
-                msg = f"Failed to install dependencies: {deps_str}"
-                raise RuntimeError(msg)
+        await super().__aenter__()
+        async with self._cleanup_on_error():
+            language = convert_language(self.language)
+            params = CreateSandboxFromImageParams(image=self.image, language=language)
+            self._sandbox = await self.daytona.create(params)
+            await self.sandbox.start(timeout=self.timeout)
+            if self.dependencies and self.language == "python":
+                cmd = shlex.join(["pip", "install", *self.dependencies])
+                result = await self.sandbox.process.exec(cmd)
+                if result.exit_code != 0:
+                    msg = f"Failed to install dependencies: {cmd}"
+                    raise RuntimeError(msg)
         return self
 
     async def __aexit__(
@@ -142,16 +151,30 @@ class DaytonaExecutionEnvironment(ExecutionEnvironment):
         exc_tb: TracebackType | None,
     ) -> None:
         """Cleanup sandbox, SSH access and the API client."""
-        # Base cleanup first: it terminates spawned processes, which need the connection.
-        await super().__aexit__(exc_type, exc_val, exc_tb)
-        await self._close_ssh()
-        if not self.keep_alive and self._sandbox is not None:
-            with contextlib.suppress(Exception):
-                await self.sandbox.stop()
-                await self.sandbox.delete()
-        # Closes the HTTP sessions. Typed alias: `close` is unannotated upstream.
-        close_client: Callable[[], Awaitable[None]] = self.daytona.close
-        await close_client()
+        try:
+            # Base cleanup first: it terminates spawned processes, which need the connection.
+            await super().__aexit__(exc_type, exc_val, exc_tb)
+        finally:
+            try:
+                await self._close_ssh()
+            except Exception:
+                logger.warning("Failed to close Daytona SSH connection", exc_info=True)
+            if not self.keep_alive and self._sandbox is not None:
+                sandbox, self._sandbox = self._sandbox, None
+                try:
+                    await sandbox.stop()
+                except Exception:
+                    logger.warning("Failed to stop Daytona sandbox", exc_info=True)
+                try:
+                    await sandbox.delete()
+                except Exception:
+                    logger.warning("Failed to delete Daytona sandbox", exc_info=True)
+            # Closes the HTTP sessions. Typed alias: `close` is unannotated upstream.
+            close_client: Callable[[], Awaitable[None]] = self.daytona.close
+            try:
+                await close_client()
+            except Exception:
+                logger.warning("Failed to close Daytona client", exc_info=True)
 
     async def _ssh_connection(self) -> SSHClientConnection:
         """Return the SSH connection to the sandbox, creating access on first use."""
