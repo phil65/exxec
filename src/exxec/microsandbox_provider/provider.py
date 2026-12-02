@@ -1,6 +1,7 @@
 """Microsandbox execution environment that runs code in lightweight sandboxes."""
 
 import asyncio
+import contextlib
 import shlex
 import time
 from typing import TYPE_CHECKING, Self
@@ -212,11 +213,15 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
         """Execute code in the Microsandbox environment."""
         sandbox = self._ensure_initialized()
         start_time = time.time()
+        script_path = f"/tmp/exxec-{uuid.uuid4().hex}.py"
+        written = False
         try:
             # Inject environment variables into code for Python
             if self.language == "python":
                 code = _inject_env_vars_to_code(self.get_env() or {}, code)
-            execution = await sandbox.exec("python", ["-c", code])
+            await sandbox.fs.write(script_path, code.encode("utf-8"))
+            written = True
+            execution = await sandbox.exec("python", [script_path])
             stdout = execution.stdout_text
             stderr = execution.stderr_text
             if execution.success:
@@ -240,6 +245,10 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
 
         except Exception as e:  # noqa: BLE001
             return ExecutionResult.failed(e, start_time)
+        finally:
+            if written:
+                with contextlib.suppress(Exception):
+                    await sandbox.fs.remove(script_path)
 
     async def execute_command(
         self,

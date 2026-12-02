@@ -25,6 +25,7 @@ class MockSandbox:
         self.id = sandbox_id
         self.name = f"anyenv-exec-{sandbox_id}"
         self.process = AsyncMock()
+        self.fs = AsyncMock()
 
     async def start(self, timeout: int = 120):
         """Mock start method."""

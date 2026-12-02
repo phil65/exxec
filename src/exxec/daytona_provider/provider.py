@@ -6,6 +6,7 @@ import os
 import shlex
 import time
 from typing import TYPE_CHECKING, Any, Self
+import uuid
 
 from exxec.base import ExecutionEnvironment
 from exxec.daytona_provider.helpers import convert_language
@@ -250,9 +251,13 @@ class DaytonaExecutionEnvironment(ExecutionEnvironment):
         """Execute code in the Daytona sandbox."""
         start_time = time.time()
         wrapped_code = wrap_python_code(code)
+        script_path = f"/tmp/exxec-{uuid.uuid4().hex}.py"
+        uploaded = False
         try:
+            await self.sandbox.fs.upload_file(wrapped_code.encode("utf-8"), script_path)
+            uploaded = True
             response = await self.sandbox.process.exec(
-                f"python -c '{wrapped_code}'",
+                f"python {shlex.quote(script_path)}",
                 timeout=int(self.timeout),
                 env=self.get_env(),
             )
@@ -292,6 +297,10 @@ class DaytonaExecutionEnvironment(ExecutionEnvironment):
 
         except Exception as e:  # noqa: BLE001
             return ExecutionResult.failed(e, start_time)
+        finally:
+            if uploaded:
+                with contextlib.suppress(Exception):
+                    await self.sandbox.fs.delete_file(script_path)
 
     async def execute_command(
         self,
