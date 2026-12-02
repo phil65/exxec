@@ -94,7 +94,7 @@ Remote sandbox APIs, used through each vendor's Python SDK (versions in `[projec
 
 | Spec | URL | Targets | Code | Update check |
 |---|---|---|---|---|
-| ACP terminals (`terminal/*` client methods) | https://agentclientprotocol.com/protocol/terminals | unpinned (tracks latest) | `src/exxec/acp_provider/` | https://github.com/agentclientprotocol/agent-client-protocol/releases |
+| ACP terminals (`terminal/*` client methods) | https://agentclientprotocol.com/protocol/v1/terminals | ACP v1 only: v2 removed client terminals and `fs/*` (agentpool runs tools on its own host for v2 clients) | `src/exxec/acp_provider/` | https://github.com/agentclientprotocol/agent-client-protocol/releases |
 | Beam sandboxes (`beam-client>=0.2.187`) | https://docs.beam.cloud/v2/sandbox/overview | unpinned (tracks latest SDK) | `src/exxec/beam_provider/` | same URL |
 | Cloudflare Sandbox SDK (HTTP to a Worker) | https://developers.cloudflare.com/sandbox/ | unpinned (tracks latest) | `src/exxec/cloudflare_provider/` | same URL |
 | Daytona (`daytona<2`) | https://www.daytona.io/docs/ | daytona SDK 1.x (2.x is Daytona Cloud only) | `src/exxec/daytona_provider/` | same URL |
