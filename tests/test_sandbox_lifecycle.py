@@ -26,7 +26,6 @@ from exxec import (
     SshExecutionEnvironment,
     VercelExecutionEnvironment,
 )
-from exxec.acp_provider import ACPExecutionEnvironment
 
 
 if TYPE_CHECKING:
@@ -573,7 +572,6 @@ async def test_sandbox_id_defaults_to_none():
 
     assert PyodideExecutionEnvironment(deno_executable=None).sandbox_id is None
     assert SshExecutionEnvironment(host="localhost", username="user").sandbox_id is None
-    assert ACPExecutionEnvironment(fs=None, requests=None).sandbox_id is None  # type: ignore[arg-type]
 
 
 def test_sandbox_id_overrides_across_cloud_providers():

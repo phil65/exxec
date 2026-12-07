@@ -1122,6 +1122,5 @@ ExecutionEnvironmentConfig = Annotated[
     | VercelExecutionEnvironmentConfig
     | PyodideExecutionEnvironmentConfig
     | SpritesExecutionEnvironmentConfig,
-    # | ACPExecutionEnvironmentConfig,
     Field(discriminator="type"),
 ]

@@ -18,8 +18,7 @@ PTY/emulator layer (`PtyManagerProtocol`, `TerminalSession`).
 | `get_process_info()["terminal_id"]` | `"process_id"` | exxec managers (anyenv's `ProcessManager` already uses `process_id`) |
 | `self._terminals` | `self._processes` | `exxec.process_manager` (internal) |
 
-Keep "terminal" where an external protocol defines it: ACP's `terminal/*` methods
-and `ACPProcessManager` internals map to ACP terminals by spec.
+Keep "terminal" where a protocol or the PTY layer defines it.
 
 ## Typed process info
 

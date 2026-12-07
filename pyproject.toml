@@ -323,10 +323,9 @@ python-version = "3.14"
 python-platform = "all"
 
 [tool.ty.analysis]
-# Platform/version-gated extras (pyghostty: not on Windows; daytona: < 3.14),
-# and aclientp (the ACP client library, only imported for type checking by
-# `acp_provider`). Still type-checked wherever installed.
-allowed-unresolved-imports = ["aclientp.**", "daytona.**", "pyghostty.**"]
+# Platform/version-gated extras (pyghostty: not on Windows; daytona: < 3.14).
+# Still type-checked wherever installed.
+allowed-unresolved-imports = ["daytona.**", "pyghostty.**"]
 
 [tool.ty.rules]
 # Narrowing an overridden class attribute (e.g. pydantic discriminators,
