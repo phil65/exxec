@@ -96,11 +96,19 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         )
 
     def _create_settings_file(self) -> Path:
-        """Create temporary srt settings file."""
+        """Create temporary srt settings file.
+
+        The file itself is in its own `denyWrite`: srt reads it again for every
+        command, and with the temp directory writable (`allow_write=[".", "/tmp"]`)
+        sandboxed code could otherwise rewrite it and run every later command with a
+        policy of its choosing.
+        """
         settings = self.sandbox_config.to_srt_settings()
         fd, path_str = tempfile.mkstemp(suffix=".json", prefix="srt-settings-")
         os.close(fd)
         path = Path(path_str)
+        filesystem = settings["filesystem"]
+        filesystem["denyWrite"] = [*filesystem["denyWrite"], str(path)]
         path.write_text(json.dumps(settings, indent=2))
         return path
 

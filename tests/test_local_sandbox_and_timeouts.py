@@ -71,6 +71,30 @@ async def test_srt_execute_honours_deny_read(tmp_path):
     assert not result.success
 
 
+def test_srt_settings_file_is_write_protected_in_the_sandbox():
+    """Srt re-reads the settings for each command: sandboxed code must not rewrite them."""
+    import json
+
+    env = SRTExecutionEnvironment(SandboxConfig(allow_write=[".", "/tmp"], deny_write=[".env"]))
+    try:
+        settings = json.loads(env._settings_file.read_text())
+        assert settings["filesystem"]["denyWrite"] == [".env", str(env._settings_file)]
+    finally:
+        env._cleanup_settings_file()
+
+
+@pytest.mark.skipif(not _srt_works(), reason="srt not installed or not usable here")
+async def test_srt_code_cannot_rewrite_its_settings(tmp_path):
+    import tempfile
+
+    config = SandboxConfig(allow_write=[".", tempfile.gettempdir()])
+    async with SRTExecutionEnvironment(config) as env:
+        settings = env._settings_file
+        before = settings.read_text()
+        await env.execute_command(f"echo '{{}}' > {settings}; rm -f {settings}")
+        assert settings.read_text() == before
+
+
 def _alive(marker: str) -> bool:
     out = subprocess.run(["pgrep", "-f", marker], capture_output=True, check=False)
     return out.returncode == 0
