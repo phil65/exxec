@@ -232,6 +232,7 @@ class SshExecutionEnvironment(ExecutionEnvironment):
     async def _create_fs(self) -> WrapperFileSystem:
         """Create SSHFileSystem with proper event loop integration."""
         import asyncio
+        import os
 
         from fsspec.dircache import DirCache
         from sshfs import SSHFileSystem  # type: ignore[import-untyped]
@@ -240,12 +241,20 @@ class SshExecutionEnvironment(ExecutionEnvironment):
 
         # SSH filesystem doesnt work with existing connections, so we hack around it.
         loop = asyncio.get_running_loop()
+        # Mirror what `SSHFileSystem.__init__` (and fsspec's base) set up; keep in sync.
+        sftp_client_kwargs = {"path_errors": "surrogateescape"}
         fs = SSHFileSystem.__new__(SSHFileSystem)
         fs._loop = loop
+        fs._pid = os.getpid()
+        fs.asynchronous = True
+        fs.batch_size = None
         fs._intrans = False
         fs._transaction = None
         fs.dircache = DirCache()
         fs.active_executors = 0
+        fs._path_encoding = "utf-8"
+        fs._path_errors = sftp_client_kwargs["path_errors"]
+        fs._system = None
         stack = AsyncExitStack()
         fs._stack = stack
         fs._client, fs._pool = await fs._connect(
@@ -253,7 +262,7 @@ class SshExecutionEnvironment(ExecutionEnvironment):
             SFTPSoftChannelPool,
             max_sftp_channels=8,
             connect_args={k: v for k, v in self.connect_kwargs.items() if k != "host"},
-            sftp_client_kwargs={},
+            sftp_client_kwargs=sftp_client_kwargs,
         )
         self._sftp_pool = fs._pool
         self._sftp_stack = stack

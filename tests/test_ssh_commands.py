@@ -117,3 +117,14 @@ async def test_execute_leaves_no_scripts(env: SshExecutionEnvironment, tmp_path:
     result = await env.execute("print('hi')")
     assert result.success, result.error
     assert list((tmp_path / "work dir").iterdir()) == []
+
+
+async def test_sftp_filesystem_copy_and_batch_read(env: SshExecutionEnvironment, tmp_path: Path):
+    a, b = tmp_path / "a.txt", tmp_path / "b.txt"
+    a.write_text("A")
+    b.write_text("B")
+    fs = env.get_fs()
+    await fs._cp_file(str(a), str(tmp_path / "copy.txt"))
+    assert (tmp_path / "copy.txt").read_text() == "A"
+    contents = await fs._cat([str(a), str(b)])
+    assert contents == {str(a): b"A", str(b): b"B"}
