@@ -242,12 +242,19 @@ class BeamExecutionEnvironment(ExecutionEnvironment):
             process = self.instance.process.run_code(wrapped_code, blocking=False)
             assert isinstance(process, SandboxProcess)
 
-            for line in process.logs:
+            # The SDK's log iterator and wait() block: run them in a worker thread.
+            logs = iter(process.logs)
+
+            def next_line() -> str | None:
+                return next(logs, None)
+
+            while (line := await asyncio.to_thread(next_line)) is not None:
                 yield OutputEvent(
                     process_id=process_id, data=line.rstrip("\n\r"), stream="combined"
                 )
 
-            exit_code = process.exit_code or 0
+            # `exit_code` stays -1 until wait() has seen the process finish
+            exit_code = await asyncio.to_thread(process.wait)
             if exit_code == 0:
                 yield ProcessCompletedEvent(process_id=process_id, exit_code=exit_code)
             else:
