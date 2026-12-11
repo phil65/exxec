@@ -1,11 +1,17 @@
 """Modal sandbox setup against fakes of the SDK (no credentials needed)."""
 
+import sys
 from types import SimpleNamespace
 from typing import Any, Self
 
 import pytest
 
 
+if sys.platform == "win32":
+    # Importing modal on Windows switches the process to the selector event loop, which
+    # can't start subprocesses: every later test in this worker would fail. These tests
+    # use fakes and behave the same on every platform.
+    pytest.skip("modal changes the event loop policy on Windows", allow_module_level=True)
 pytest.importorskip("modal")
 
 import modal
