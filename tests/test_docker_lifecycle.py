@@ -104,3 +104,16 @@ async def test_docker_sandbox_id_tracks_container_lifecycle(fake_container):
     async with env:
         assert env.sandbox_id == fake_container.instances[0].get_container_id()
     assert env.sandbox_id is None
+
+
+async def test_dependencies_are_installed_before_aenter_returns(fake_container):
+    env = DockerExecutionEnvironment(dependencies=["requests", "rich"])
+    async with env:
+        # Installed by a blocking exec during setup, before the first command can run
+        assert fake_container.instances[0].execs == [["pip", "install", "requests", "rich"]]
+
+
+async def test_javascript_dependencies_use_npm(fake_container):
+    env = DockerExecutionEnvironment(dependencies=["lodash"], language="javascript")
+    async with env:
+        assert fake_container.instances[0].execs == [["npm", "install", "lodash"]]
