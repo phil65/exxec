@@ -227,8 +227,8 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
             await sandbox.fs.write_text(script_path, wrapped_code)
             cmd, args = self._get_execution_command(script_path)
             result = await sandbox.run_command(cmd, args, env=self.get_env(), capture_output=True)
-            stdout = (result.stdout or b"").decode()
-            stderr = (result.stderr or b"").decode()
+            stdout = (result.stdout or b"").decode(errors="replace")
+            stderr = (result.stderr or b"").decode(errors="replace")
             execution_result, error_info = parse_output(stdout)
             if result.returncode == 0 and error_info is None:
                 return ExecutionResult(
@@ -270,8 +270,8 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
             result = await sandbox.run_command(
                 cmd, args or None, env=self.get_env(), capture_output=True
             )
-            stdout = (result.stdout or b"").decode()
-            stderr = (result.stderr or b"").decode()
+            stdout = (result.stdout or b"").decode(errors="replace")
+            stderr = (result.stderr or b"").decode(errors="replace")
             # Exit code 124 is timeout's exit code when command times out
             if result.returncode == 124:  # noqa: PLR2004
                 return ExecutionResult(
@@ -293,6 +293,7 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
                 error_type="CommandError" if not success else None,
                 stdout=stdout,
                 stderr=stderr,
+                exit_code=result.returncode,
             )
 
         except Exception as e:  # noqa: BLE001
@@ -435,7 +436,7 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
 async def _iter_lines(reader: ByteReader) -> AsyncIterator[str]:
     """Yield non-empty decoded lines from a Vercel command output reader."""
     while line := await reader.readline():
-        if (text := line.decode().rstrip("\r\n")).strip():
+        if (text := line.decode(errors="replace").rstrip("\r\n")).strip():
             yield text
 
 
