@@ -221,8 +221,10 @@ async def test_pty_size_term_and_resize(ssh_env: SshExecutionEnvironment) -> Non
         "print('size', size.lines, size.columns, flush=True)\n"
         "def on_winch(*_):\n"
         "    size = os.get_terminal_size()\n"
-        "    print('resized', size.lines, size.columns, flush=True)\n"
-        "    sys.exit(0)\n"
+        # os.write + os._exit: print() in a signal handler fails with "reentrant
+        # call" when the signal arrives while another print() is still writing.
+        "    os.write(1, f'resized {size.lines} {size.columns}\\n'.encode())\n"
+        "    os._exit(0)\n"
         "signal.signal(signal.SIGWINCH, on_winch)\n"
         "print('ready', flush=True)\n"
         "signal.pause()\n"

@@ -91,8 +91,10 @@ async def test_pty_command_size_input_resize(daytona_env: DaytonaExecutionEnviro
         "print('got', input(), flush=True)\n"
         "def on_winch(*_):\n"
         "    s = os.get_terminal_size()\n"
-        "    print('resized', s.lines, s.columns, flush=True)\n"
-        "    sys.exit(4)\n"
+        # os.write + os._exit: print() in a signal handler fails with "reentrant
+        # call" when the signal arrives while another print() is still writing.
+        "    os.write(1, f'resized {s.lines} {s.columns}\\n'.encode())\n"
+        "    os._exit(4)\n"
         "signal.signal(signal.SIGWINCH, on_winch)\n"
         "print('ready', flush=True)\n"
         "signal.pause()\n"
