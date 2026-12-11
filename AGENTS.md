@@ -95,7 +95,7 @@ Remote sandbox APIs, used through each vendor's Python SDK (versions in `[projec
 | Spec | URL | Targets | Code | Update check |
 |---|---|---|---|---|
 | Beam sandboxes (`beam-client>=0.2.187`) | https://docs.beam.cloud/v2/sandbox/overview | beam-client 0.2.245 (checked 2026-12-11) | `src/exxec/beam_provider/` | same URL |
-| Cloudflare Sandbox SDK (HTTP to a Worker) | https://developers.cloudflare.com/sandbox/ | the 0.x container HTTP API (`@cloudflare/sandbox` 1.0 removed it; routes differ from ours, see report 2026-12-11) | `src/exxec/cloudflare_provider/` | same URL |
+| Cloudflare Sandbox SDK (HTTP to a Worker) | https://developers.cloudflare.com/sandbox/ | the 0.x container HTTP API (`@cloudflare/sandbox` 1.0 removed it; our routes and fields don't match 0.x either, unverified live) | `src/exxec/cloudflare_provider/` | same URL |
 | Daytona (`daytona<2`) | https://www.daytona.io/docs/ | daytona SDK 0.x (>= 0.26; 1.0.1 is a yanked shim; 2.x is Daytona Cloud only) | `src/exxec/daytona_provider/` | same URL |
 | E2B (`e2b>=2.62.0`) | https://e2b.dev/docs | SDK 2.67 (checked 2026-12-11) | `src/exxec/e2b_provider/` | same URL |
 | HopX (`hopx-ai>=0.3.8`) | https://docs.hopx.ai/ | SDK 0.5 (checked 2026-12-11) | `src/exxec/hopx_provider/` | same URL |
