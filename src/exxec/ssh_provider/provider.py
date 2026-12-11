@@ -5,6 +5,7 @@ from contextlib import AsyncExitStack
 import shlex
 import time
 from typing import TYPE_CHECKING, Any, Protocol, Self
+import uuid
 
 from exxec.base import ExecutionEnvironment
 from exxec.command_line import build_remote_command_line, with_timeout
@@ -127,7 +128,8 @@ class SshExecutionEnvironment(ExecutionEnvironment):
         """
         connection = self._ensure_connected()
         command = self._prepend_env_vars(command)
-        return await connection.run(wrap_command(command), input=input)
+        # Output that isn't valid UTF-8 (binary files, Latin-1 text) must not fail the call
+        return await connection.run(wrap_command(command), input=input, errors="replace")
 
     async def __aenter__(self) -> Self:
         """Establish SSH connection and set up remote environment."""
@@ -381,15 +383,28 @@ class SshExecutionEnvironment(ExecutionEnvironment):
         """
         return await self.run(f"cd {self._work_dir_arg} && {with_timeout(cmd, timeout)}")
 
+    def _new_script_path(self) -> str:
+        """A new script path (no extension): concurrent runs must not share a script."""
+        return f"{self._remote_work_dir}/exxec-script-{uuid.uuid4().hex}"
+
+    async def _remove_files(self, *paths: str) -> None:
+        try:
+            await self.run(shlex.join(["rm", "-f", *paths]))
+        except Exception:
+            logger.warning("Failed to remove remote scripts %s", paths, exc_info=True)
+
     async def _execute_python(self, code: str) -> SSHCompletedProcess:
         """Execute Python code using uv run --with for dependencies."""
         self._ensure_connected()
-        script_path = f"{self._remote_work_dir}/script.py"
-        await self.write_file(script_path, code)
-        # Build uv run command with dependencies
-        with_args = [arg for dep in self.dependencies for arg in ("--with", dep)]
-        cmd = shlex.join(["uv", "run", *with_args, "python", script_path])
-        return await self.run_in_working_dir(cmd, timeout=self.default_command_timeout)
+        script_path = f"{self._new_script_path()}.py"
+        try:
+            await self.write_file(script_path, code)
+            # Build uv run command with dependencies
+            with_args = [arg for dep in self.dependencies for arg in ("--with", dep)]
+            cmd = shlex.join(["uv", "run", *with_args, "python", script_path])
+            return await self.run_in_working_dir(cmd, timeout=self.default_command_timeout)
+        finally:
+            await self._remove_files(script_path)
 
     async def write_file(self, path: str, content: str) -> None:
         """Write content to a file on the remote server (exactly, via stdin)."""
@@ -401,26 +416,35 @@ class SshExecutionEnvironment(ExecutionEnvironment):
     async def _execute_javascript(self, code: str) -> Any:
         """Execute JavaScript code using node."""
         self._ensure_connected()
-        script_path = f"{self._remote_work_dir}/script.js"
-        await self.write_file(script_path, code)
-        return await self.run_in_working_dir(
-            shlex.join(["node", script_path]), timeout=self.default_command_timeout
-        )
+        script_path = f"{self._new_script_path()}.js"
+        try:
+            await self.write_file(script_path, code)
+            return await self.run_in_working_dir(
+                shlex.join(["node", script_path]), timeout=self.default_command_timeout
+            )
+        finally:
+            await self._remove_files(script_path)
 
     async def _execute_typescript(self, code: str) -> Any:
         """Execute TypeScript code using ts-node or similar."""
         self._ensure_connected()
-        script_path = f"{self._remote_work_dir}/script.ts"
-        await self.write_file(script_path, code)
-        # Try ts-node first, fall back to tsc + node
-        ts_node_result = await self.run("which ts-node")
-        if ts_node_result.returncode == 0:
-            cmd = shlex.join(["ts-node", script_path])
-        else:
-            # Compile and run
-            cmd = f"{shlex.join(['npx', 'tsc', script_path])} && node script.js"
-
-        return await self.run_in_working_dir(cmd, timeout=self.default_command_timeout)
+        base = self._new_script_path()
+        script_path, compiled_path = f"{base}.ts", f"{base}.js"
+        try:
+            await self.write_file(script_path, code)
+            # Try ts-node first, fall back to tsc + node
+            ts_node_result = await self.run("which ts-node")
+            if ts_node_result.returncode == 0:
+                cmd = shlex.join(["ts-node", script_path])
+            else:
+                # Compile (next to the script) and run
+                cmd = (
+                    f"{shlex.join(['npx', 'tsc', script_path])} && "
+                    f"{shlex.join(['node', compiled_path])}"
+                )
+            return await self.run_in_working_dir(cmd, timeout=self.default_command_timeout)
+        finally:
+            await self._remove_files(script_path, compiled_path)
 
     def _inject_tool_server(self, code: str) -> str:
         """Inject tool server URL into Python code if available."""

@@ -1,5 +1,6 @@
 """SSH command/code paths against the in-process asyncssh test server."""
 
+import asyncio
 import shutil
 import sys
 from typing import TYPE_CHECKING
@@ -92,3 +93,27 @@ async def test_execute_python_with_eof_line(env: SshExecutionEnvironment):
     result = await env.execute(code)
     assert result.success, result.error
     assert result.stdout == "EOF\n"
+
+
+async def test_execute_command_non_utf8_output(env: SshExecutionEnvironment):
+    result = await env.execute_command(r"printf 'ok\377\n'; echo more")
+    assert result.success, result.error
+    assert result.exit_code == 0
+    assert result.stdout == "ok�\nmore\n"
+
+
+async def test_concurrent_execute_keeps_scripts_apart(env: SshExecutionEnvironment):
+    first, second = await asyncio.gather(
+        env.execute("import time\ntime.sleep(0.5)\nprint('first')"),
+        env.execute("print('second')"),
+    )
+    assert first.success, first.error
+    assert second.success, second.error
+    assert first.stdout == "first\n"
+    assert second.stdout == "second\n"
+
+
+async def test_execute_leaves_no_scripts(env: SshExecutionEnvironment, tmp_path: Path):
+    result = await env.execute("print('hi')")
+    assert result.success, result.error
+    assert list((tmp_path / "work dir").iterdir()) == []
