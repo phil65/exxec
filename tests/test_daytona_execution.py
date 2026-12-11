@@ -360,8 +360,9 @@ async def test_files_domain_and_fs(env: DaytonaExecutionEnvironment) -> None:
     await env.set_file_content("/tmp/a.txt", "hello")
     assert await env.get_file_content("/tmp/a.txt") == b"hello"
     assert await env.get_domain(8080) == "https://8080-sbx.proxy.daytona.works"
-    with pytest.raises(NotImplementedError, match="DaytonaFS"):
-        env.get_fs()
+    fs = env.get_fs()
+    assert fs._sandbox is env.sandbox  # the environment's sandbox, not a new one
+    assert fs.asynchronous
 
 
 def test_config_maps_to_provider() -> None:

@@ -30,7 +30,7 @@ if TYPE_CHECKING:
         SandboxAccessToken,
         WaitResult,
     )
-    from fsspec.asyn import AsyncFileSystem
+    from upathtools.filesystems import DaytonaFS
 
     from exxec.events import ExecutionEvent
     from exxec.models import ServerInfo
@@ -270,13 +270,11 @@ class DaytonaExecutionEnvironment(ExecutionEnvironment):
         link = await self.sandbox.ports.preview_link(port)
         return link.url
 
-    def get_fs(self) -> AsyncFileSystem:
-        """Not supported: upathtools' DaytonaFS still targets the daytona 0.x SDK.
+    def get_fs(self) -> DaytonaFS:
+        """Return a DaytonaFS on this sandbox (async API; the sandbox stays ours)."""
+        from upathtools.filesystems import DaytonaFS
 
-        Use `get_file_content()` / `set_file_content()` or `sandbox.fs` instead.
-        """
-        msg = "DaytonaFS (upathtools) does not support the daytona 2.x SDK yet"
-        raise NotImplementedError(msg)
+        return DaytonaFS(sandbox=self.sandbox, asynchronous=True)
 
     async def set_file_content(self, path: str, content: str | bytes) -> None:
         """Write a file in the sandbox."""

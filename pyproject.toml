@@ -46,7 +46,7 @@ dependencies = [
   "pydantic",
   "schemez>=2.8.0",
   # Only add below (Copier)
-  "upathtools>=1.28.0",
+  "upathtools>=1.29.0",
 ]
 
 [project.urls]
