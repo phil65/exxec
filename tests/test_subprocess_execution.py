@@ -136,3 +136,24 @@ for i in range(3):
 
 if __name__ == "__main__":
     pytest.main(["-v", __file__])
+
+
+@pytest.mark.parametrize(
+    ("language", "code"),
+    [
+        ("python", 'import sys\nsys.stdout.write("no newline")\n_result = 42'),
+        ("javascript", 'process.stdout.write("no newline");\nconst _result = 42;'),
+    ],
+)
+async def test_result_after_output_without_trailing_newline(language, code):
+    """Output that doesn't end its line doesn't hide the result ("No execution result")."""
+    import shutil
+
+    if language == "javascript" and not shutil.which("node"):
+        pytest.skip("node not installed")
+    async with LocalExecutionEnvironment(isolated=True, language=language) as env:
+        result = await env.execute(code)
+
+    assert result.success is True, result.error
+    assert result.result == 42  # noqa: PLR2004
+    assert "no newline" in (result.stdout or "")

@@ -34,6 +34,11 @@ def parse_output(output: str) -> tuple[Any, dict[str, Any] | None]:
         return None, {"error": "No execution result found", "type": "ParseError"}
 
 
+# The wrappers print their result line after a line break: output of the user's code
+# that doesn't end its line would otherwise prefix the marker, and parse_output only
+# takes a line that starts with it.
+
+
 def wrap_python_code(code: str) -> str:
     """Wrap Python code for execution."""
     return f"""
@@ -69,7 +74,7 @@ async def _execute_main():
 if __name__ == "__main__":
     try:
         execution_result = asyncio.run(_execute_main())
-        print("__RESULT__", json.dumps(execution_result, default=str))
+        print("\\n__RESULT__", json.dumps(execution_result, default=str))
     except Exception as e:
         error_result = {{
             "success": False,
@@ -77,7 +82,7 @@ if __name__ == "__main__":
             "type": type(e).__name__,
             "traceback": traceback.format_exc()
         }}
-        print("__RESULT__", json.dumps(error_result, default=str))
+        print("\\n__RESULT__", json.dumps(error_result, default=str))
 """
 
 
@@ -111,7 +116,7 @@ try {{
 (async () => {{
 try {{
     const executionResult = await executeMain();
-    console.log("__RESULT__", JSON.stringify(executionResult));
+    console.log("\\n__RESULT__", JSON.stringify(executionResult));
 }} catch (error) {{
     const errorResult = {{
         success: false,
@@ -119,7 +124,7 @@ try {{
         type: error.name,
         traceback: error.stack
     }};
-    console.log("__RESULT__", JSON.stringify(errorResult));
+    console.log("\\n__RESULT__", JSON.stringify(errorResult));
 }}
 }})();
 """
@@ -159,7 +164,7 @@ async function executeMain(): Promise<{{
 
 // Run and output result
 executeMain().then(result => {{
-    console.log('__RESULT__', JSON.stringify(result));
+    console.log('\\n__RESULT__', JSON.stringify(result));
 }}).catch(error => {{
     const errorResult = {{
         success: false,
@@ -167,7 +172,7 @@ executeMain().then(result => {{
         type: error.name,
         traceback: error.stack
     }};
-    console.log('__RESULT__', JSON.stringify(errorResult));
+    console.log('\\n__RESULT__', JSON.stringify(errorResult));
 }});
 """
 
