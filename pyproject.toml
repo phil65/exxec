@@ -40,13 +40,13 @@ classifiers = [
   "Typing :: Typed",
 ]
 dependencies = [
-  "anyenv>=1.11.6",
+  "anyenv>=4.0.0",
   "fsspec>=2025.1.0",
   "packaging>=24.0",
   "pydantic",
-  "schemez",
+  "schemez>=2.8.0",
   # Only add below (Copier)
-  "upathtools>=1.21.0",
+  "upathtools>=1.28.0",
 ]
 
 [project.urls]
@@ -71,15 +71,15 @@ Source = "https://github.com/phil65/exxec"
 beam = ["beam-client>=0.2.187"]
 cloudflare = ["httpx2>=2.16"]
 # daytona 2.x targets Daytona Cloud only (no custom API URL) and moved the client API
-daytona = ["daytona<2; python_version < '3.14'", "asyncssh"]
-docker = ["testcontainers"]
-e2b = ["e2b>=2.0.0"]
-hopx = ["hopx-ai"]
-microsandbox = ["microsandbox"]
-modal = ["modal", "websockets>=15.0.0"]
-sprites = ["sprites-py"]
-ssh = ["asyncssh", "sshfs>=2026.8.0"]
-vercel = ["vercel", "anyio>=4.0"]
+daytona = ["daytona<2; python_version < '3.14'", "asyncssh>=2.21"]
+docker = ["testcontainers>=4.15.0"]  # 4.15: get_container_id()
+e2b = ["e2b>=2.62.0"]  # 2.62: commands.run(retain_output=)
+hopx = ["hopx-ai>=0.3.8"]
+microsandbox = ["microsandbox>=0.6.9"]
+modal = ["modal>=1.4.0", "websockets>=15.0.0"]  # 1.4: sandbox.filesystem
+sprites = ["sprites-py>=0.5.1"]
+ssh = ["asyncssh>=2.21", "sshfs>=2026.8.0"]
+vercel = ["vercel>=0.12.2", "anyio>=4.0"]  # 0.12.2: create_command
 vt = [
   # libghostty-vt wheels exist for macOS and manylinux only
   "pyghostty>=0.1.4; sys_platform != 'win32'",

@@ -94,17 +94,17 @@ Remote sandbox APIs, used through each vendor's Python SDK (versions in `[projec
 
 | Spec | URL | Targets | Code | Update check |
 |---|---|---|---|---|
-| Beam sandboxes (`beam-client>=0.2.187`) | https://docs.beam.cloud/v2/sandbox/overview | unpinned (tracks latest SDK) | `src/exxec/beam_provider/` | same URL |
-| Cloudflare Sandbox SDK (HTTP to a Worker) | https://developers.cloudflare.com/sandbox/ | unpinned (tracks latest) | `src/exxec/cloudflare_provider/` | same URL |
-| Daytona (`daytona<2`) | https://www.daytona.io/docs/ | daytona SDK 1.x (2.x is Daytona Cloud only) | `src/exxec/daytona_provider/` | same URL |
-| E2B (`e2b>=2.0.0`) | https://e2b.dev/docs | unpinned (tracks latest SDK) | `src/exxec/e2b_provider/` | same URL |
-| HopX (`hopx-ai`) | https://docs.hopx.ai/ | unpinned (tracks latest SDK) | `src/exxec/hopx_provider/` | same URL |
-| microsandbox (`microsandbox`) | https://docs.microsandbox.dev/ | unpinned (tracks latest SDK) | `src/exxec/microsandbox_provider/` | same URL |
-| Modal Sandboxes (`modal`) | https://modal.com/docs/guide/sandbox | unpinned (tracks latest SDK) | `src/exxec/modal_provider/` | same URL |
+| Beam sandboxes (`beam-client>=0.2.187`) | https://docs.beam.cloud/v2/sandbox/overview | beam-client 0.2.245 (checked 2026-12-11) | `src/exxec/beam_provider/` | same URL |
+| Cloudflare Sandbox SDK (HTTP to a Worker) | https://developers.cloudflare.com/sandbox/ | the 0.x container HTTP API (`@cloudflare/sandbox` 1.0 removed it; routes differ from ours, see report 2026-12-11) | `src/exxec/cloudflare_provider/` | same URL |
+| Daytona (`daytona<2`) | https://www.daytona.io/docs/ | daytona SDK 0.x (>= 0.26; 1.0.1 is a yanked shim; 2.x is Daytona Cloud only) | `src/exxec/daytona_provider/` | same URL |
+| E2B (`e2b>=2.62.0`) | https://e2b.dev/docs | SDK 2.67 (checked 2026-12-11) | `src/exxec/e2b_provider/` | same URL |
+| HopX (`hopx-ai>=0.3.8`) | https://docs.hopx.ai/ | SDK 0.5 (checked 2026-12-11) | `src/exxec/hopx_provider/` | same URL |
+| microsandbox (`microsandbox>=0.6.9`) | https://docs.microsandbox.dev/ | SDK 0.8 (checked 2026-12-11) | `src/exxec/microsandbox_provider/` | same URL |
+| Modal Sandboxes (`modal>=1.4.0`) | https://modal.com/docs/guide/sandbox | SDK 1.7 (checked 2026-12-11) | `src/exxec/modal_provider/` | same URL |
 | Pyodide (run under Deno) | https://pyodide.org/en/stable/ | unpinned (tracks latest) | `src/exxec/pyodide_provider/` | same URL |
-| Sprites (`sprites-py`) | https://docs.sprites.dev/ | unpinned (tracks latest SDK) | `src/exxec/sprites_provider/` | same URL |
+| Sprites (`sprites-py>=0.5.1`) | https://docs.sprites.dev/ | SDK 0.8 (checked 2026-12-11) | `src/exxec/sprites_provider/` | same URL |
 | Anthropic sandbox-runtime (`srt` CLI) | https://github.com/anthropic-experimental/sandbox-runtime | unpinned (tracks latest) | `src/exxec/srt_provider/` | same URL (releases) |
-| Vercel Sandbox (`vercel`) | https://vercel.com/docs/vercel-sandbox | unpinned (tracks latest SDK) | `src/exxec/vercel_provider/` | same URL |
+| Vercel Sandbox (`vercel>=0.12.2`) | https://vercel.com/docs/vercel-sandbox | vercel 0.13 / vercel-sandbox 1.4 (checked 2026-12-11) | `src/exxec/vercel_provider/` | same URL |
 
 ## Pitfalls
 
