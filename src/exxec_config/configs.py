@@ -463,37 +463,39 @@ class CloudflareExecutionEnvironmentConfig(BaseExecutionEnvironmentConfig):
 class DaytonaExecutionEnvironmentConfig(BaseExecutionEnvironmentConfig):
     """Daytona execution environment configuration.
 
-    Executes code in remote Daytona sandboxes for cloud-based development environments.
+    Executes code in remote Daytona Cloud sandboxes (daytona SDK 2.x). The SDK always
+    talks to Daytona Cloud; `DAYTONA_V2_API_URL` selects a regional endpoint.
     """
 
     model_config = ConfigDict(json_schema_extra={"x-doc-title": "Daytona Execution Environment"})
     type: Literal["daytona"] = Field("daytona", init=False)
-    api_url: str | None = Field(
-        default=None,
-        title="API URL",
-        examples=["https://api.daytona.io", "http://localhost:3986"],
-    )
-    """Daytona API URL (optional, uses env vars if not provided)."""
 
     api_key: SecretStr | None = Field(default=None, title="API Key")
-    """API key for authentication."""
+    """API key (the SDK reads DAYTONA_API_KEY or DAYTONA_JWT_TOKEN if not set)."""
 
-    target: str | None = Field(
+    region: str | None = Field(
         default=None,
-        title="Target Configuration",
-        examples=["local", "docker", "kubernetes"],
+        title="Region",
+        examples=["us", "eu"],
     )
-    """Target configuration."""
+    """Region to create the sandbox in (project / organization default if not set)."""
 
-    image: str = Field(
-        default="python:3.13-slim",
-        title="Container Image",
-        examples=["python:3.13-slim", "node:20-alpine", "ubuntu:22.04"],
+    image: str | None = Field(
+        default=None,
+        title="Daytona Image",
+        examples=["daytona-base", "py312", "img_0123456789abcdef"],
     )
-    """Container image."""
+    """Registered Daytona image name or `img_...` id (None: the platform default image)."""
+
+    registry_image: str | None = Field(
+        default=None,
+        title="Registry Image",
+        examples=["python:3.13-slim", "node:22-bookworm"],
+    )
+    """Container registry image imported for the sandbox instead of `image`."""
 
     keep_alive: bool = Field(default=False, title="Keep Alive")
-    """Keep sandbox running after execution."""
+    """Keep the sandbox after the environment exits (until its lifetime runs out)."""
 
     sandbox_timeout: float = Field(
         default=300.0,
@@ -513,10 +515,10 @@ class DaytonaExecutionEnvironmentConfig(BaseExecutionEnvironmentConfig):
         return DaytonaExecutionEnvironment(
             lifespan_handler=lifespan_handler,
             dependencies=self.dependencies,
-            api_url=self.api_url,
             api_key=api_key_str,
-            target=self.target,
+            region=self.region,
             image=self.image,
+            registry_image=self.registry_image,
             timeout=self.sandbox_timeout,
             default_command_timeout=self.default_command_timeout,
             keep_alive=self.keep_alive,

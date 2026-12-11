@@ -4,8 +4,7 @@ import asyncio
 import contextlib
 import logging
 import shlex
-import sys
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -160,134 +159,148 @@ def _patch_daytona(
     monkeypatch: pytest.MonkeyPatch,
     *,
     sandbox_id: str = "daytona-sbx-456",
-    start_error: BaseException | None = None,
-    exec_side_effect: Any = None,
-    stop_error: Exception | None = None,
+    state: str = "started",
+    wait_error: BaseException | None = None,
+    run_side_effect: Any = None,
     delete_error: Exception | None = None,
 ) -> SimpleNamespace:
+    """Replace `daytona.AsyncDaytona` with a fake following the 2.x SDK's signatures."""
+    daytona = pytest.importorskip("daytona")
     calls: list[str] = []
     recorded_cmds: list[str] = []
-
-    class FakeCodeLanguage:
-        PYTHON = "python"
-        JAVASCRIPT = "javascript"
-        TYPESCRIPT = "typescript"
-
-    class FakeCreateParams:
-        def __init__(self, image: str, language: Any) -> None:
-            self.image = image
-            self.language = language
+    create_kwargs: dict[str, Any] = {}
 
     class FakeProcess:
-        async def exec(self, cmd: str, **_kwargs: Any) -> Any:
-            recorded_cmds.append(cmd)
-            if callable(exec_side_effect):
-                return await exec_side_effect(cmd)
-            if isinstance(exec_side_effect, BaseException):
-                raise exec_side_effect
-            return SimpleNamespace(exit_code=0, result="")
+        async def run(self, command: str | None = None, **_kwargs: Any) -> Any:
+            assert command is not None
+            recorded_cmds.append(command)
+            if callable(run_side_effect):
+                return await run_side_effect(command)
+            if isinstance(run_side_effect, BaseException):
+                raise run_side_effect
+            return SimpleNamespace(exit_code=0, reason="exited", stdout="", stderr="", output="")
 
     class FakeSandbox:
         def __init__(self) -> None:
             self.id = sandbox_id
+            self.state = state
             self.process = FakeProcess()
 
-        async def start(self, timeout: float | None = None) -> None:
-            calls.append("start")
-            if start_error is not None:
-                raise start_error
+        async def wait(self, *, until: Any = "started", timeout: float = 60) -> Any:
+            calls.append("wait")
+            if wait_error is not None:
+                raise wait_error
+            return self
 
-        async def stop(self) -> None:
-            calls.append("stop")
-            if stop_error is not None:
-                raise stop_error
-
-        async def delete(self) -> None:
+        async def delete(self, *, timeout: float = 60) -> None:
             calls.append("delete")
             if delete_error is not None:
                 raise delete_error
 
-    class FakeDaytonaConfig:
-        def __init__(self, **kwargs: Any) -> None:
-            self.kwargs = kwargs
+    class FakeV2Client:
+        async def create(self, image: str | None = None, /, **kwargs: Any) -> FakeSandbox:
+            calls.append("create")
+            create_kwargs.update(kwargs, image=image)
+            return FakeSandbox()
+
+        async def create_from_build(self, builder: Any, /, **kwargs: Any) -> FakeSandbox:
+            calls.append("create_from_build")
+            create_kwargs.update(kwargs, builder=builder)
+            return FakeSandbox()
 
     class FakeAsyncDaytona:
-        def __init__(self, _config: Any = None) -> None:
-            pass
-
-        async def create(self, _params: Any) -> FakeSandbox:
-            calls.append("create")
-            return FakeSandbox()
+        def __init__(self, config: Any = None) -> None:
+            self.config = config
+            self.v2 = FakeV2Client()
 
         async def close(self) -> None:
             calls.append("close")
 
-    daytona_mod = ModuleType("daytona")
-    daytona_mod.AsyncDaytona = FakeAsyncDaytona  # type: ignore[attr-defined]
-    daytona_mod.DaytonaConfig = FakeDaytonaConfig  # type: ignore[attr-defined]
-    common_mod = ModuleType("daytona.common")
-    common_daytona_mod = ModuleType("daytona.common.daytona")
-    common_daytona_mod.CreateSandboxFromImageParams = FakeCreateParams  # type: ignore[attr-defined]
-    common_daytona_mod.CodeLanguage = FakeCodeLanguage  # type: ignore[attr-defined]
-
-    monkeypatch.setitem(sys.modules, "daytona", daytona_mod)
-    monkeypatch.setitem(sys.modules, "daytona.common", common_mod)
-    monkeypatch.setitem(sys.modules, "daytona.common.daytona", common_daytona_mod)
-    return SimpleNamespace(calls=calls, recorded_cmds=recorded_cmds)
+    monkeypatch.setattr(daytona, "AsyncDaytona", FakeAsyncDaytona)
+    return SimpleNamespace(calls=calls, recorded_cmds=recorded_cmds, create_kwargs=create_kwargs)
 
 
 async def test_daytona_aenter_pip_failure_deletes_sandbox_and_quotes_deps(monkeypatch):
     async def fail_pip(_cmd: str) -> Any:
-        return SimpleNamespace(exit_code=1, result="install error")
+        return SimpleNamespace(exit_code=1, reason="exited", output="install error")
 
     events: list[str] = []
-    state = _patch_daytona(monkeypatch, exec_side_effect=fail_pip)
+    state = _patch_daytona(monkeypatch, run_side_effect=fail_pip)
     deps = ["requests>=2.0", "evil; rm -rf /"]
     env = DaytonaExecutionEnvironment(dependencies=deps, lifespan_handler=_lifespan(events))
     assert env.sandbox_id is None
     with pytest.raises(RuntimeError, match="Failed to install dependencies"):
         await env.__aenter__()
-    assert state.recorded_cmds == [shlex.join(["pip", "install", *deps])]
-    assert "stop" in state.calls
-    assert "delete" in state.calls
-    assert "close" in state.calls
+    assert state.recorded_cmds == [shlex.join(["python3", "-m", "pip", "install", *deps])]
+    assert state.calls == ["create", "delete", "close"]
     assert env.sandbox_id is None
     assert events == ["enter", "exit"]
 
 
-async def test_daytona_aenter_start_failure_still_deletes_sandbox(monkeypatch, caplog):
+async def test_daytona_aenter_wait_failure_still_deletes_sandbox(monkeypatch, caplog):
     state = _patch_daytona(
         monkeypatch,
-        start_error=RuntimeError("start timed out"),
-        stop_error=RuntimeError("sandbox not running"),
+        state="starting",
+        wait_error=RuntimeError("start timed out"),
+        delete_error=RuntimeError("sandbox busy"),
     )
     env = DaytonaExecutionEnvironment()
     with caplog.at_level(logging.WARNING), pytest.raises(RuntimeError, match="start timed out"):
         await env.__aenter__()
-    assert state.calls == ["create", "start", "stop", "delete", "close"]
-    assert "Failed to stop Daytona sandbox" in caplog.text
+    assert state.calls == ["create", "wait", "delete", "close"]
+    assert "Failed to delete Daytona sandbox" in caplog.text
     assert env.sandbox_id is None
 
 
 async def test_daytona_aenter_cancellation_deletes_sandbox_and_propagates(monkeypatch):
     started = asyncio.Event()
 
-    async def slow_exec(_cmd: str) -> Any:
+    async def slow_run(_cmd: str) -> Any:
         started.set()
         await asyncio.sleep(60)
-        return SimpleNamespace(exit_code=0, result="")
+        return SimpleNamespace(exit_code=0, reason="exited", output="")
 
-    state = _patch_daytona(monkeypatch, exec_side_effect=slow_exec)
+    state = _patch_daytona(monkeypatch, run_side_effect=slow_run)
     env = DaytonaExecutionEnvironment(dependencies=["requests"])
     task = asyncio.create_task(env.__aenter__())
     await started.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert "stop" in state.calls
     assert "delete" in state.calls
     assert "close" in state.calls
     assert env.sandbox_id is None
+
+
+async def test_daytona_create_options_and_keep_alive(monkeypatch):
+    state = _patch_daytona(monkeypatch)
+    env = DaytonaExecutionEnvironment(
+        api_key="dtn_test", region="eu", image="py312", timeout=90.5, keep_alive=True
+    )
+    async with env:
+        pass
+    assert state.calls == ["create", "close"]  # started at once: no wait, kept: no delete
+    assert state.create_kwargs == {
+        "image": "py312",
+        "region": "eu",
+        "lifecycle_policy": {"timeout_seconds": 91},
+    }
+
+
+async def test_daytona_registry_image_is_imported_through_a_build(monkeypatch):
+    from daytona.v2 import ImageBuilder
+
+    state = _patch_daytona(monkeypatch)
+    async with DaytonaExecutionEnvironment(registry_image="python:3.13-slim"):
+        pass
+    assert state.calls == ["create_from_build", "delete", "close"]
+    assert isinstance(state.create_kwargs["builder"], ImageBuilder)
+    assert state.create_kwargs["lifecycle_policy"] == {"timeout_seconds": 300}
+
+
+def test_daytona_image_and_registry_image_are_exclusive():
+    with pytest.raises(ValueError, match="either image or registry_image"):
+        DaytonaExecutionEnvironment(image="py312", registry_image="python:3.13-slim")
 
 
 async def test_daytona_sandbox_id_tracks_lifecycle(monkeypatch):

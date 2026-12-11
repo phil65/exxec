@@ -96,7 +96,7 @@ Remote sandbox APIs, used through each vendor's Python SDK (versions in `[projec
 |---|---|---|---|---|
 | Beam sandboxes (`beam-client>=0.2.187`) | https://docs.beam.cloud/v2/sandbox/overview | beam-client 0.2.245 (checked 2026-12-11) | `src/exxec/beam_provider/` | same URL |
 | Cloudflare Sandbox SDK (HTTP to a Worker) | https://developers.cloudflare.com/sandbox/ | the 0.x container HTTP API (`@cloudflare/sandbox` 1.0 removed it; our routes and fields don't match 0.x either, unverified live) | `src/exxec/cloudflare_provider/` | same URL |
-| Daytona (`daytona<2`) | https://www.daytona.io/docs/ | daytona SDK 0.x (>= 0.26; 1.0.1 is a yanked shim; 2.x is Daytona Cloud only) | `src/exxec/daytona_provider/` | same URL |
+| Daytona (`daytona>=2.6`) | https://www.daytona.io/docs/ | daytona SDK 2.11, `AsyncDaytona().v2` namespace, Daytona Cloud only (checked 2026-12-11, not run live) | `src/exxec/daytona_provider/` | same URL |
 | E2B (`e2b>=2.62.0`) | https://e2b.dev/docs | SDK 2.67 (checked 2026-12-11) | `src/exxec/e2b_provider/` | same URL |
 | HopX (`hopx-ai>=0.3.8`) | https://docs.hopx.ai/ | SDK 0.5 (checked 2026-12-11) | `src/exxec/hopx_provider/` | same URL |
 | microsandbox (`microsandbox>=0.6.9`) | https://docs.microsandbox.dev/ | SDK 0.8 (checked 2026-12-11) | `src/exxec/microsandbox_provider/` | same URL |
@@ -112,14 +112,18 @@ Remote sandbox APIs, used through each vendor's Python SDK (versions in `[projec
   `duties.py`, `mkdocs.yml`, `.pre-commit-config.yaml` and most of `pyproject.toml` come from
   the template. Add dependencies below the `# Only add below (Copier)` markers.
 - Extras per provider (`beam`, `cloudflare`, `daytona`, `docker`, `e2b`, `hopx`,
-  `microsandbox`, `modal`, `sprites`, `ssh`, `vercel`, `vt`). `daytona` is capped `<2`
-  (the 2.x SDK changed its API) and limited to Python < 3.14; `pyghostty` (`vt`) is not on Windows.
-- `[tool.ty.analysis] allowed-unresolved-imports` lists `daytona` and `pyghostty`: their
-  extras are platform/version-gated, so they may be missing from the venv.
-- `[tool.uv] override-dependencies` forces `websockets>=15` (beam-client vs daytona conflict).
+  `microsandbox`, `modal`, `sprites`, `ssh`, `vercel`, `vt`). `pyghostty` (`vt`) is not on Windows.
+- Daytona uses the 2.x SDK's `v2` namespace, which targets Daytona Cloud only (no custom
+  API URL; `DAYTONA_V2_API_URL` selects a regional endpoint). `spawn()` goes through the
+  sandbox's SSH gateway (`ssh_gateway_host` / `ssh_gateway_port`, user `<sandbox id>#<token>`);
+  `get_fs()` raises until upathtools' `DaytonaFS` supports the 2.x SDK.
+- `[tool.ty.analysis] allowed-unresolved-imports` lists `pyghostty`: its extra is
+  platform-gated, so it may be missing from the venv.
+- `[tool.uv] override-dependencies` forces `websockets>=15` (added for beam-client vs the
+  daytona 0.x SDK; daytona 2.x accepts websockets 14.1 to 17).
 - Test marker `integration`: needs real cloud credentials (E2B, Beam, Daytona, Modal, Vercel,
   ...). Docker tests run on Linux only and need a working Docker daemon.
-- Env vars read by providers include `DAYTONA_API_URL`, `SPRITES_TOKEN`; the cloud SDKs read
+- Env vars read by providers include `SPRITES_TOKEN`; the cloud SDKs read
   their own credentials (integration tests skip without e.g. `DAYTONA_API_KEY`, `BEAM_TOKEN`, `MODAL_TOKEN_ID`).
 - `uv.lock` is gitignored.
 - Pre-commit hooks (prek) run ruff, ty and tombi on commit; the tests run in the pre-push

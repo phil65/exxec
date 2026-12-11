@@ -5,14 +5,12 @@ quoting breaks on quotes/backslashes/newlines. These tests use local fakes that
 run real Python on temp files written through each provider's file API.
 """
 
-import asyncio
-import shlex
+import os
 import subprocess
 import sys
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
-from exxec.base import ExecutionEnvironment
 from exxec.daytona_provider import DaytonaExecutionEnvironment
 from exxec.microsandbox_provider import MicrosandboxExecutionEnvironment
 
@@ -86,20 +84,22 @@ class _FakeMicrosandbox:
 
 
 class _FakeDaytonaFs:
+    """Follows daytona 2.x `AsyncFileSystemService.write_bytes` / `remove`."""
+
     def __init__(self, tmp_path: Path, *, fail_delete: bool = False) -> None:
         self._tmp_path = tmp_path
         self._fail_delete = fail_delete
         self.uploaded_paths: list[str] = []
         self.deleted_paths: list[str] = []
 
-    async def upload_file(self, data: bytes, path: str) -> None:
-        assert isinstance(data, bytes)
+    async def write_bytes(self, path: str, content: bytes, /, *, atomic: bool = False) -> None:
+        assert isinstance(content, bytes)
         self.uploaded_paths.append(path)
         local = _map_tmp_path(self._tmp_path, path)
         local.parent.mkdir(parents=True, exist_ok=True)
-        local.write_bytes(data)
+        local.write_bytes(content)
 
-    async def delete_file(self, path: str) -> None:
+    async def remove(self, path: str, /, *, recursive: bool = False, timeout: Any = None) -> None:
         self.deleted_paths.append(path)
         if self._fail_delete:
             msg = "simulated delete failure"
@@ -108,16 +108,28 @@ class _FakeDaytonaFs:
 
 
 class _FakeDaytonaProcess:
+    """Follows daytona 2.x `AsyncProcessService.run` (keyword-only `argv`)."""
+
     def __init__(self, tmp_path: Path) -> None:
         self._tmp_path = tmp_path
-        self.exec_commands: list[str] = []
+        self.argvs: list[list[str]] = []
 
-    async def exec(self, command: str, **_: Any) -> Any:
-        self.exec_commands.append(command)
-        parts = shlex.split(command)
-        real_cmd = sys.executable if parts[0] == "python" else parts[0]
+    async def run(
+        self,
+        command: str | None = None,
+        *,
+        argv: list[str] | None = None,
+        cwd: str | None = None,
+        env: dict[str, str] | None = None,
+        execution_timeout: float | None = None,
+        **_: Any,
+    ) -> Any:
+        assert command is None
+        assert argv is not None
+        self.argvs.append(argv)
+        real_cmd = sys.executable if argv[0] == "python3" else argv[0]
         mapped_args = [
-            str(_map_tmp_path(self._tmp_path, p)) if p.startswith("/tmp/") else p for p in parts[1:]
+            str(_map_tmp_path(self._tmp_path, p)) if p.startswith("/tmp/") else p for p in argv[1:]
         ]
         proc = subprocess.run(
             [real_cmd, *mapped_args],
@@ -125,8 +137,17 @@ class _FakeDaytonaProcess:
             text=True,
             timeout=30,
             check=False,
+            env={**os.environ, **(env or {})},
         )
-        return SimpleNamespace(exit_code=proc.returncode, result=proc.stdout + proc.stderr)
+        return SimpleNamespace(
+            exit_code=proc.returncode,
+            reason="exited",
+            signal=None,
+            raw_reason=None,
+            stdout=proc.stdout,
+            stderr=proc.stderr,
+            output=proc.stdout + proc.stderr,
+        )
 
 
 class _FakeDaytonaSandbox:
@@ -137,19 +158,9 @@ class _FakeDaytonaSandbox:
 
 
 def _make_daytona_env(sandbox: _FakeDaytonaSandbox) -> DaytonaExecutionEnvironment:
-    """Create a DaytonaExecutionEnvironment wired to a fake sandbox without the SDK."""
-    env = DaytonaExecutionEnvironment.__new__(DaytonaExecutionEnvironment)
-    ExecutionEnvironment.__init__(env)
-    env.image = "python:3.13-slim"
-    env.timeout = 30.0
-    env.keep_alive = False
-    env.language = "python"
+    """Create a DaytonaExecutionEnvironment wired to a fake sandbox (no SDK calls)."""
+    env = DaytonaExecutionEnvironment(timeout=30.0)
     env._sandbox = sandbox  # type: ignore[assignment]
-    env._os_type = "Linux"
-    env.ssh_known_hosts = None
-    env._ssh = None
-    env._ssh_token = None
-    env._ssh_lock = asyncio.Lock()
     return env
 
 
@@ -222,12 +233,11 @@ async def test_daytona_execute_passes_code_via_file(tmp_path: Path) -> None:
     assert result.success, result.error
     assert result.result == [TRICKY_VALUE, LARGE_SIZE]
 
-    assert len(fake.process.exec_commands) == 1
-    command = fake.process.exec_commands[0]
-    parts = shlex.split(command)
-    assert len(command) < MAX_ARGV_LEN
-    assert "-c" not in parts
-    assert all(len(part) < MAX_ARGV_LEN for part in parts)
+    assert len(fake.process.argvs) == 1
+    argv = fake.process.argvs[0]
+    assert argv[0] == "python3"
+    assert "-c" not in argv
+    assert all(len(part) < MAX_ARGV_LEN for part in argv)
 
     assert len(fake.fs.uploaded_paths) == 1
     assert fake.fs.deleted_paths == fake.fs.uploaded_paths

@@ -70,8 +70,8 @@ Source = "https://github.com/phil65/exxec"
 [project.optional-dependencies]
 beam = ["beam-client>=0.2.187"]
 cloudflare = ["httpx2>=2.16"]
-# daytona 2.x targets Daytona Cloud only (no custom API URL) and moved the client API
-daytona = ["daytona<2; python_version < '3.14'", "asyncssh>=2.21"]
+# 2.6: Sandbox.ssh_gateway_host / ssh_gateway_port (the SDK targets Daytona Cloud only)
+daytona = ["daytona>=2.6", "asyncssh>=2.21"]
 docker = ["testcontainers>=4.15.0"]  # 4.15: get_container_id()
 e2b = ["e2b>=2.62.0"]  # 2.62: commands.run(retain_output=)
 hopx = ["hopx-ai>=0.3.8"]
@@ -324,9 +324,8 @@ python-version = "3.14"
 python-platform = "all"
 
 [tool.ty.analysis]
-# Platform/version-gated extras (pyghostty: not on Windows; daytona: < 3.14).
-# Still type-checked wherever installed.
-allowed-unresolved-imports = ["daytona.**", "pyghostty.**"]
+# Platform-gated extra (pyghostty: not on Windows). Still type-checked wherever installed.
+allowed-unresolved-imports = ["pyghostty.**"]
 
 [tool.ty.rules]
 # Narrowing an overridden class attribute (e.g. pydantic discriminators,

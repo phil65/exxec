@@ -125,10 +125,10 @@ def get_environment(
     provider: Literal["daytona"],
     *,
     lifespan_handler: AbstractAsyncContextManager[ServerInfo] | None = None,
-    api_url: str | None = None,
     api_key: str | None = None,
-    target: str | None = None,
-    image: str = "python:3.13-slim",
+    region: str | None = None,
+    image: str | None = None,
+    registry_image: str | None = None,
     timeout: float = 300.0,
     keep_alive: bool = False,
 ) -> DaytonaExecutionEnvironment: ...
@@ -325,7 +325,7 @@ def get_environment(  # noqa: PLR0911
                             private_key_path="~/.ssh/id_rsa", default_command_timeout=120.0)
 
         # Daytona with specific config
-        env = get_environment("daytona", api_url="https://api.daytona.io", timeout=600.0)
+        env = get_environment("daytona", registry_image="python:3.13-slim", timeout=600.0)
 
         # E2B with template and language
         env = get_environment("e2b", template="python", timeout=600.0, language="javascript")
