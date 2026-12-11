@@ -153,11 +153,13 @@ async def test_pty_manager_resize_and_list() -> None:
     async with LocalExecutionEnvironment() as env:
         manager = env.get_pty_manager()
         script = (
-            "import os, signal, sys\n"
+            # os.write + os._exit: the signal can arrive while print('ready') is still
+            # writing, and a print() in the handler then fails with "reentrant call".
+            "import os, signal\n"
             "def on_winch(*_):\n"
             "    size = os.get_terminal_size()\n"
-            "    print('size', size.lines, size.columns, flush=True)\n"
-            "    sys.exit(0)\n"
+            "    os.write(1, f'size {size.lines} {size.columns}\\n'.encode())\n"
+            "    os._exit(0)\n"
             "signal.signal(signal.SIGWINCH, on_winch)\n"
             "print('ready', flush=True)\n"
             "signal.pause()\n"
