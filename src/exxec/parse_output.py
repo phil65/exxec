@@ -2,6 +2,7 @@
 
 import shlex
 from typing import Any, Literal
+import uuid
 
 
 def parse_output(output: str) -> tuple[Any, dict[str, Any] | None]:
@@ -10,7 +11,8 @@ def parse_output(output: str) -> tuple[Any, dict[str, Any] | None]:
 
     try:
         lines = output.strip().split("\n")
-        for line in lines:
+        # The wrapper prints its result line last: a marker in the user's output must not win
+        for line in reversed(lines):
             if line.startswith("__RESULT__"):
                 result_json = line[len("__RESULT__") :].strip()
                 result_data = anyenv.load_json(result_json, return_type=dict)
@@ -187,16 +189,19 @@ def wrap_code(code: str, language: Language) -> str:
 
 
 def get_script_path(language: Language) -> str:
-    """Get script path based on language."""
+    """Get a new script path for the language.
+
+    Unique per call, so concurrent executions in one sandbox don't overwrite each
+    other's script.
+    """
     match language:
-        case "python":
-            return "/tmp/execution_script.py"
         case "javascript":
-            return "/tmp/execution_script.js"
+            ext = "js"
         case "typescript":
-            return "/tmp/execution_script.ts"
+            ext = "ts"
         case _:
-            return "/tmp/execution_script.py"
+            ext = "py"
+    return f"/tmp/execution_script_{uuid.uuid4().hex}.{ext}"
 
 
 def wrap_command(command: str) -> str:
