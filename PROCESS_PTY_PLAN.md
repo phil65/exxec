@@ -123,7 +123,7 @@ OpenCode PTY routes reusing `TerminalSession`, optional VFS snapshot mounts.
 | docker | yes | yes | real container | exec API; signals via pidfile + `kill` |
 | microsandbox | yes | yes | real microVMs (local) | CI runners lack a usable hypervisor |
 | e2b | yes | yes | real sandboxes | PTY commands exec'd into e2b's login shell after a screen clear |
-| daytona | yes | yes | real sandboxes | via Daytona's SSH gateway; SIGTERM reports exit 1, not 143 |
+| daytona | yes | yes | real sandboxes (daytona SDK 0.x); SDK fakes only since the 2.x port | via the SSH gateway the sandbox reports; SIGTERM reported exit 1, not 143 (0.x) |
 | beam | yes | no (Beam has none) | real sandboxes | no interactive stdin; sync SDK runs in threads |
 | vercel | yes | yes | SDK fakes only | credentials get HTTP 403; integration test skips |
 | modal | yes | yes | local stand-in for `exec` | no Modal credentials; wrappers for PID/TTY/resize |
