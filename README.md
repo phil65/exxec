@@ -90,7 +90,6 @@ credentials configured); the rest of the code stays the same.
 | Vercel Sandbox | `vercel` | `vercel` | yes | yes |
 | Microsandbox | `microsandbox` | `microsandbox` | yes | yes |
 | Beam | `beam` | `beam` | yes | |
-| Cloudflare Sandbox (Workers HTTP API) | `cloudflare` | `cloudflare` | | |
 | HopX | `hopx` | `hopx` | | PTY manager only |
 | Sprites (Fly.io) | `sprites` | `sprites` | | PTY manager only |
 

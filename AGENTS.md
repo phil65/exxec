@@ -5,7 +5,7 @@
 exxec is an async Python library that runs code and shell commands in interchangeable
 execution environments: the local machine (optionally an isolated subprocess), Docker, SSH, Pyodide (via Deno),
 Anthropic's sandbox-runtime (`srt`), and cloud sandboxes (E2B, Daytona, Modal, Beam, Vercel,
-Cloudflare, HopX, Microsandbox, Sprites). Every environment has the same interface:
+HopX, Microsandbox, Sprites). Every environment has the same interface:
 execute code, run and stream commands, spawn processes (optionally under a PTY), and access
 the filesystem through fsspec. `exxec_config` provides pydantic configs that build environments.
 
@@ -22,7 +22,7 @@ the filesystem through fsspec. `exxec_config` provides pydantic configs that bui
   (the `XxxExecutionEnvironment` subclass), usually `process_handle.py` (the provider's
   `ProcessHandle` for `spawn()`), sometimes `helpers.py`, `pty_manager.py`, `process_manager.py`.
   Providers: `local`, `docker`, `ssh`, `e2b`, `daytona`, `modal`, `beam`, `vercel`,
-  `cloudflare`, `hopx`, `microsandbox`, `sprites`, `srt`, `pyodide`, `mock`.
+  `hopx`, `microsandbox`, `sprites`, `srt`, `pyodide`, `mock`.
 - `src/exxec/process_handle.py`: `ProcessHandle` ABC returned by `spawn()`: output
   iterator, `wait`, `write`, `resize`, `kill` (TERM then KILL after a grace period), exit code
   normalization.
@@ -95,7 +95,6 @@ Remote sandbox APIs, used through each vendor's Python SDK (versions in `[projec
 | Spec | URL | Targets | Code | Update check |
 |---|---|---|---|---|
 | Beam sandboxes (`beam-client>=0.2.187`) | https://docs.beam.cloud/v2/sandbox/overview | beam-client 0.2.245 (checked 2026-12-11) | `src/exxec/beam_provider/` | same URL |
-| Cloudflare Sandbox SDK (HTTP to a Worker) | https://developers.cloudflare.com/sandbox/ | the 0.x container HTTP API (`@cloudflare/sandbox` 1.0 removed it; our routes and fields don't match 0.x either, unverified live) | `src/exxec/cloudflare_provider/` | same URL |
 | Daytona (`daytona>=2.6`) | https://www.daytona.io/docs/ | daytona SDK 2.11, `AsyncDaytona().v2` namespace, Daytona Cloud only (checked 2026-12-11, not run live) | `src/exxec/daytona_provider/` | same URL |
 | E2B (`e2b>=2.62.0`) | https://e2b.dev/docs | SDK 2.67 (checked 2026-12-11) | `src/exxec/e2b_provider/` | same URL |
 | HopX (`hopx-ai>=0.3.8`) | https://docs.hopx.ai/ | SDK 0.5 (checked 2026-12-11) | `src/exxec/hopx_provider/` | same URL |
@@ -111,7 +110,7 @@ Remote sandbox APIs, used through each vendor's Python SDK (versions in `[projec
 - Copier-managed project (`.copier-answers.yml`, template `copier-phil65`): workflows,
   `duties.py`, `mkdocs.yml`, `.pre-commit-config.yaml` and most of `pyproject.toml` come from
   the template. Add dependencies below the `# Only add below (Copier)` markers.
-- Extras per provider (`beam`, `cloudflare`, `daytona`, `docker`, `e2b`, `hopx`,
+- Extras per provider (`beam`, `daytona`, `docker`, `e2b`, `hopx`,
   `microsandbox`, `modal`, `sprites`, `ssh`, `vercel`, `vt`). `pyghostty` (`vt`) is not on Windows.
 - Daytona uses the 2.x SDK's `v2` namespace, which targets Daytona Cloud only (no custom
   API URL; `DAYTONA_V2_API_URL` selects a regional endpoint). `spawn()` goes through the

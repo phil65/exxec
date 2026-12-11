@@ -22,7 +22,6 @@ ExecutionEnvironmentStr = Literal[
     "pyodide",
     "hopx",
     "sprites",
-    "cloudflare",
 ]
 
 
@@ -30,7 +29,6 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
 
     from exxec.beam_provider import BeamExecutionEnvironment
-    from exxec.cloudflare_provider import CloudflareExecutionEnvironment
     from exxec.daytona_provider import DaytonaExecutionEnvironment
     from exxec.docker_provider import DockerExecutionEnvironment
     from exxec.e2b_provider import E2bExecutionEnvironment
@@ -382,76 +380,6 @@ class BeamExecutionEnvironmentConfig(BaseExecutionEnvironmentConfig):
             memory=self.memory,
             keep_warm_seconds=self.keep_warm_seconds,
             timeout=self.sandbox_timeout,
-            default_command_timeout=self.default_command_timeout,
-            language=self.language,
-            cwd=self.cwd,
-            env_vars=self.env_vars,
-            inherit_env=self.inherit_env,
-        )
-
-
-class CloudflareExecutionEnvironmentConfig(BaseExecutionEnvironmentConfig):
-    """Cloudflare sandbox execution environment configuration.
-
-    Executes code in a Cloudflare Worker sandbox deployment via HTTP API.
-    """
-
-    model_config = ConfigDict(json_schema_extra={"x-doc-title": "Cloudflare Execution Environment"})
-    type: Literal["cloudflare"] = Field("cloudflare", init=False)
-    base_url: str = Field(
-        ...,
-        title="Worker Base URL",
-        examples=["https://my-sandbox.workers.dev"],
-    )
-    """Base URL of the Cloudflare Sandbox Worker deployment."""
-
-    api_token: SecretStr | None = Field(
-        default=None,
-        title="API Token",
-    )
-    """API token for authentication (optional)."""
-
-    account_id: str | None = Field(
-        default=None,
-        title="Account ID",
-    )
-    """Cloudflare account ID (optional)."""
-
-    session_id: str | None = Field(
-        default=None,
-        title="Session ID",
-    )
-    """Explicit session ID (auto-generated if None)."""
-
-    timeout: float = Field(
-        default=30.0,
-        gt=0.0,
-        title="HTTP Timeout",
-        examples=[30.0, 60.0],
-    )
-    """HTTP request timeout in seconds."""
-
-    language: Language = Field(
-        default="python",
-        title="Programming Language",
-        examples=["python", "javascript", "typescript"],
-    )
-    """Programming language to use."""
-
-    def get_provider(
-        self, lifespan_handler: AbstractAsyncContextManager[ServerInfo] | None = None
-    ) -> CloudflareExecutionEnvironment:
-        """Create Cloudflare execution environment instance."""
-        from exxec.cloudflare_provider import CloudflareExecutionEnvironment
-
-        return CloudflareExecutionEnvironment(
-            lifespan_handler=lifespan_handler,
-            dependencies=self.dependencies,
-            base_url=self.base_url,
-            api_token=self.api_token.get_secret_value() if self.api_token else None,
-            account_id=self.account_id,
-            session_id=self.session_id,
-            timeout=self.timeout,
             default_command_timeout=self.default_command_timeout,
             language=self.language,
             cwd=self.cwd,
@@ -1110,7 +1038,6 @@ class SpritesExecutionEnvironmentConfig(BaseExecutionEnvironmentConfig):
 # Union type for all execution environment configurations
 ExecutionEnvironmentConfig = Annotated[
     LocalExecutionEnvironmentConfig
-    | CloudflareExecutionEnvironmentConfig
     | DockerExecutionEnvironmentConfig
     | E2bExecutionEnvironmentConfig
     | HopxExecutionEnvironmentConfig

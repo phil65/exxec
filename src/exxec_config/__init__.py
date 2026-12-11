@@ -7,7 +7,6 @@ For the actual execution environments, use `from exxec import ...`.
 from exxec_config.configs import (
     BaseExecutionEnvironmentConfig,
     BeamExecutionEnvironmentConfig,
-    CloudflareExecutionEnvironmentConfig,
     DaytonaExecutionEnvironmentConfig,
     DockerExecutionEnvironmentConfig,
     E2bExecutionEnvironmentConfig,
@@ -30,7 +29,6 @@ from exxec_config.srt_sandbox_config import SandboxConfig
 __all__ = [
     "BaseExecutionEnvironmentConfig",
     "BeamExecutionEnvironmentConfig",
-    "CloudflareExecutionEnvironmentConfig",
     "DaytonaExecutionEnvironmentConfig",
     "DockerExecutionEnvironmentConfig",
     "E2bExecutionEnvironmentConfig",

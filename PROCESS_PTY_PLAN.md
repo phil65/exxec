@@ -129,7 +129,6 @@ OpenCode PTY routes reusing `TerminalSession`, optional VFS snapshot mounts.
 | modal | yes | yes | local stand-in for `exec` | no Modal credentials; wrappers for PID/TTY/resize |
 | sprites | no | own PTY manager | — | command I/O via sync file objects; no credentials |
 | hopx | no | own PTY manager | — | no PID/stdin/output stream for background commands |
-| cloudflare | no | no | — | needs a deployed Sandbox Worker (`base_url`) |
 | acp, pyodide, mock | n/a | n/a | — | protocol/test environments |
 
 Unused native process managers (beam, daytona, e2b, hopx, vercel) were removed;

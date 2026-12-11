@@ -11,7 +11,6 @@ import pytest
 
 from exxec import (
     BeamExecutionEnvironment,
-    CloudflareExecutionEnvironment,
     DaytonaExecutionEnvironment,
     E2bExecutionEnvironment,
     HopxExecutionEnvironment,
@@ -346,41 +345,6 @@ async def test_hopx_aenter_failure_kills_sandbox(monkeypatch):
     assert env.sandbox_id is None
 
 
-async def test_cloudflare_aenter_failure_cleans_up_session_and_client(monkeypatch):
-    httpx2 = pytest.importorskip("httpx2")
-    calls: list[tuple[str, str]] = []
-
-    class FakeClient:
-        def __init__(self, **_kwargs: Any) -> None:
-            pass
-
-        async def post(self, url: str, **_kwargs: Any) -> Any:
-            calls.append(("POST", url))
-            if url.endswith("/api/execute"):
-                raise RuntimeError("install failed")
-            return SimpleNamespace(status_code=200, headers={}, text="")
-
-        async def delete(self, url: str, **_kwargs: Any) -> Any:
-            calls.append(("DELETE", url))
-            return SimpleNamespace(status_code=200)
-
-        async def aclose(self) -> None:
-            calls.append(("CLOSE", ""))
-
-    monkeypatch.setattr(httpx2, "AsyncClient", FakeClient)
-    env = CloudflareExecutionEnvironment(
-        base_url="https://worker.example",
-        session_id="cf-sess-1",
-        dependencies=["requests"],
-    )
-    assert env.sandbox_id is None
-    with pytest.raises(RuntimeError, match="install failed"):
-        await env.__aenter__()
-    assert ("DELETE", "https://worker.example/api/process/kill-all") in calls
-    assert ("CLOSE", "") in calls
-    assert env.sandbox_id is None
-
-
 async def test_vercel_aenter_cancellation_tears_down_sandbox_and_client(monkeypatch):
     vercel_sandbox = pytest.importorskip("vercel.sandbox")
     started = asyncio.Event()
@@ -617,8 +581,3 @@ def test_sandbox_id_overrides_across_cloud_providers():
     assert msb_env.sandbox_id is None
     msb_env.sandbox = SimpleNamespace(name="exxec-msb-1")  # type: ignore[assignment]
     assert msb_env.sandbox_id == "exxec-msb-1"
-
-    cf_env = CloudflareExecutionEnvironment(session_id="cf-sess-1")
-    assert cf_env.sandbox_id is None
-    cf_env._session_created = True
-    assert cf_env.sandbox_id == "cf-sess-1"

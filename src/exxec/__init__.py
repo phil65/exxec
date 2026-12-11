@@ -19,7 +19,6 @@ from typing import Any, Literal, overload, TYPE_CHECKING, assert_never
 __lazy_modules__ = [
     "exxec.base",
     "exxec.beam_provider",
-    "exxec.cloudflare_provider",
     "exxec.daytona_provider",
     "exxec.docker_provider",
     "exxec.e2b_provider",
@@ -42,7 +41,6 @@ __lazy_modules__ = [
 from exxec.base import ExecutionEnvironment, OSType
 
 from exxec.beam_provider import BeamExecutionEnvironment
-from exxec.cloudflare_provider import CloudflareExecutionEnvironment
 from exxec.mock_provider import MockExecutionEnvironment, MockProcessManager, MockPtyManager
 from exxec.daytona_provider import DaytonaExecutionEnvironment
 from exxec.docker_provider import DockerExecutionEnvironment
@@ -132,20 +130,6 @@ def get_environment(
     timeout: float = 300.0,
     keep_alive: bool = False,
 ) -> DaytonaExecutionEnvironment: ...
-
-
-@overload
-def get_environment(
-    provider: Literal["cloudflare"],
-    *,
-    lifespan_handler: AbstractAsyncContextManager[ServerInfo] | None = None,
-    base_url: str = "",
-    api_token: str | None = None,
-    account_id: str | None = None,
-    session_id: str | None = None,
-    timeout: float = 30.0,
-    language: Language = "python",
-) -> CloudflareExecutionEnvironment: ...
 
 
 @overload
@@ -346,8 +330,6 @@ def get_environment(  # noqa: PLR0911
     match provider:
         case "local":
             return LocalExecutionEnvironment(**kwargs)
-        case "cloudflare":
-            return CloudflareExecutionEnvironment(**kwargs)
         case "docker":
             return DockerExecutionEnvironment(**kwargs)
         case "ssh":
@@ -383,7 +365,6 @@ __all__ = [
     "BasePtyManager",
     # Execution environments
     "BeamExecutionEnvironment",
-    "CloudflareExecutionEnvironment",
     "DaytonaExecutionEnvironment",
     # PTY managers
     "DockerExecutionEnvironment",
