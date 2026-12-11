@@ -13,6 +13,32 @@ __url__ = "https://github.com/phil65/exxec"
 
 from typing import Any, Literal, overload, TYPE_CHECKING, assert_never
 
+# PEP 810 (effective on Python 3.15+, ignored before): the providers, their pydantic events,
+# `exxec_config` and the SDK-free but import-heavy helpers load on first use, so
+# `import exxec` stays cheap for code that needs one environment.
+__lazy_modules__ = [
+    "exxec.base",
+    "exxec.beam_provider",
+    "exxec.cloudflare_provider",
+    "exxec.daytona_provider",
+    "exxec.docker_provider",
+    "exxec.e2b_provider",
+    "exxec.hopx_provider",
+    "exxec.local_provider",
+    "exxec.microsandbox_provider",
+    "exxec.mock_provider",
+    "exxec.modal_provider",
+    "exxec.models",
+    "exxec.pty_manager",
+    "exxec.pyodide_provider",
+    "exxec.remote_callable",
+    "exxec.sprites_provider",
+    "exxec.srt_provider",
+    "exxec.ssh_provider",
+    "exxec.vercel_provider",
+    "exxec_config",
+]
+
 from exxec.base import ExecutionEnvironment, OSType
 
 from exxec.beam_provider import BeamExecutionEnvironment
@@ -28,7 +54,10 @@ from exxec.sprites_provider import SpritesExecutionEnvironment, SpritesPtyManage
 from exxec.srt_provider import SRTExecutionEnvironment
 from exxec.microsandbox_provider import MicrosandboxExecutionEnvironment
 from exxec.modal_provider import ModalExecutionEnvironment
-from exxec.vercel_provider import DEFAULT_TIMEOUT_SECONDS, VercelExecutionEnvironment
+from exxec.vercel_provider import (
+    DEFAULT_TIMEOUT_SECONDS as DEFAULT_TIMEOUT_SECONDS,  # still importable from exxec
+    VercelExecutionEnvironment,
+)
 from exxec.models import ExecutionResult, ServerInfo
 from exxec.remote_callable import create_remote_callable, infer_package_dependencies
 
@@ -150,7 +179,7 @@ def get_environment(
     *,
     lifespan_handler: AbstractAsyncContextManager[ServerInfo] | None = None,
     image: str | None = None,
-    timeout: int = DEFAULT_TIMEOUT_SECONDS,
+    timeout: int = 60,
     resources: SandboxResources | None = None,
     ports: list[int] | None = None,
     language: Language = "python",
