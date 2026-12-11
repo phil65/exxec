@@ -144,13 +144,14 @@ class ModalExecutionEnvironment(ExecutionEnvironment):
         # Start tool server via base class
         await super().__aenter__()
         async with self._cleanup_on_error():
-            self.app = modal.App.lookup(self.app_name, create_if_missing=True)
+            self.app = await modal.App.lookup.aio(self.app_name, create_if_missing=True)
 
             # Use default image if none provided
             if self.image is None:
                 match self.language:
                     case "python":
-                        base_image = modal.Image.debian_slim().pip_install("python", "pip")
+                        # debian_slim comes with Python and pip
+                        base_image = modal.Image.debian_slim()
                         if self.dependencies:
                             self.image = base_image.pip_install(*self.dependencies)
                         else:
@@ -165,7 +166,7 @@ class ModalExecutionEnvironment(ExecutionEnvironment):
                             .run_commands("npm install -g typescript ts-node")
                         )
                     case _:
-                        self.image = modal.Image.debian_slim().pip_install("python", "pip")
+                        self.image = modal.Image.debian_slim()
             # Create sandbox with configuration
             self.sandbox = await modal.Sandbox.create.aio(
                 app=self.app,
