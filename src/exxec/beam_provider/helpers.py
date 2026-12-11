@@ -1,5 +1,6 @@
 """Helper functions for the beam provider."""
 
+import shlex
 from typing import TYPE_CHECKING
 
 
@@ -20,8 +21,8 @@ def get_image(language: Language, deps: list[str]) -> Image:
             # Use a Node.js base image for JS/TS
             image = Image(base_image="node:20")
             if deps:
-                deps_str = " ".join(deps)
-                image.add_commands(f"npm install {deps_str}")
+                # A list of commands: a plain string would be one build step per character
+                image.add_commands([shlex.join(["npm", "install", *deps])])
             return image
         case _:
             return Image(python_version="python3.12", python_packages=deps)
