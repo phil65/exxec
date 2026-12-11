@@ -332,6 +332,9 @@ incompatible-mutable-override = "ignore"
 
 [tool.uv]
 default-groups = ["dev", "lint", "docs"]
+# microsandbox 0.8.5 was published with wheels for arm64 only (no Linux x86_64 or
+# Windows wheel): the universal lock picked it and `uv sync --all-extras` failed there.
+constraint-dependencies = ["microsandbox!=0.8.5"]
 # Override to resolve beam-client (<14) vs daytona (>=15) websockets conflict
 override-dependencies = ["websockets>=15.0.0"]
 
