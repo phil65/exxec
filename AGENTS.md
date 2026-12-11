@@ -4,7 +4,7 @@
 
 exxec is an async Python library that runs code and shell commands in interchangeable
 execution environments: the local machine (optionally an isolated subprocess), Docker, SSH, Pyodide (via Deno),
-Anthropic's sandbox-runtime (`srt`), an ACP client's terminal capabilities, and cloud sandboxes (E2B, Daytona, Modal, Beam, Vercel,
+Anthropic's sandbox-runtime (`srt`), and cloud sandboxes (E2B, Daytona, Modal, Beam, Vercel,
 Cloudflare, HopX, Microsandbox, Sprites). Every environment has the same interface:
 execute code, run and stream commands, spawn processes (optionally under a PTY), and access
 the filesystem through fsspec. `exxec_config` provides pydantic configs that build environments.
@@ -22,7 +22,7 @@ the filesystem through fsspec. `exxec_config` provides pydantic configs that bui
   (the `XxxExecutionEnvironment` subclass), usually `process_handle.py` (the provider's
   `ProcessHandle` for `spawn()`), sometimes `helpers.py`, `pty_manager.py`, `process_manager.py`.
   Providers: `local`, `docker`, `ssh`, `e2b`, `daytona`, `modal`, `beam`, `vercel`,
-  `cloudflare`, `hopx`, `microsandbox`, `sprites`, `srt`, `pyodide`, `acp`, `mock`.
+  `cloudflare`, `hopx`, `microsandbox`, `sprites`, `srt`, `pyodide`, `mock`.
 - `src/exxec/process_handle.py`: `ProcessHandle` ABC returned by `spawn()`: output
   iterator, `wait`, `write`, `resize`, `kill` (TERM then KILL after a grace period), exit code
   normalization.
@@ -68,7 +68,7 @@ or `ExecutionEvent`s.
 
 ```bash
 uv sync --all-extras                 # setup (CI: --no-group docs --no-group lint for tests)
-uv run pytest                        # tests (integration tests deselected by default)
+uv run pytest -n auto                # tests, in parallel (integration tests deselected by default)
 uv run pytest -m integration         # tests needing cloud credentials
 uv run ruff check . && uv run ruff format --check .
 uv run ty check                      # type check src/ (warnings fail CI)
@@ -114,11 +114,16 @@ Remote sandbox APIs, used through each vendor's Python SDK (versions in `[projec
 - Extras per provider (`beam`, `cloudflare`, `daytona`, `docker`, `e2b`, `hopx`,
   `microsandbox`, `modal`, `sprites`, `ssh`, `vercel`, `vt`). `daytona` is capped `<2`
   (the 2.x SDK changed its API) and limited to Python < 3.14; `pyghostty` (`vt`) is not on Windows.
-- `[tool.ty.analysis] allowed-unresolved-imports` lists `acp`, `daytona`, `pyghostty`:
-  `acp` ships with agentpool (a dependent of exxec), so it cannot be declared.
+- `[tool.ty.analysis] allowed-unresolved-imports` lists `daytona` and `pyghostty`: their
+  extras are platform/version-gated, so they may be missing from the venv.
 - `[tool.uv] override-dependencies` forces `websockets>=15` (beam-client vs daytona conflict).
 - Test marker `integration`: needs real cloud credentials (E2B, Beam, Daytona, Modal, Vercel,
   ...). Docker tests run on Linux only and need a working Docker daemon.
 - Env vars read by providers include `DAYTONA_API_URL`, `SPRITES_TOKEN`; the cloud SDKs read
   their own credentials (integration tests skip without e.g. `DAYTONA_API_KEY`, `BEAM_TOKEN`, `MODAL_TOKEN_ID`).
 - `uv.lock` is gitignored.
+- Pre-commit hooks (prek) run ruff, ty and tombi on commit; the tests run in the pre-push
+  hook (`prek install` sets up both).
+- `src/exxec/__init__.py` lists the provider packages in `__lazy_modules__` (PEP 810, effective
+  on Python 3.15): add a new provider there too, and keep module-level defaults in
+  `get_environment()` overloads literal (a provider constant there forces the import).

@@ -34,6 +34,7 @@ classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
   "Topic :: Software Development",
   "Topic :: Utilities",
   "Typing :: Typed",
@@ -54,7 +55,6 @@ Documentation = "https://phil65.github.io/exxec/"
 Homepage = "https://github.com/phil65/exxec"
 Issues = "https://github.com/phil65/exxec/issues"
 Source = "https://github.com/phil65/exxec"
-"Spec: ACP terminals" = "https://agentclientprotocol.com/protocol/terminals"
 "Spec: Beam" = "https://docs.beam.cloud/v2/sandbox/overview"
 "Spec: Cloudflare Sandbox" = "https://developers.cloudflare.com/sandbox/"
 "Spec: Daytona" = "https://www.daytona.io/docs/"
