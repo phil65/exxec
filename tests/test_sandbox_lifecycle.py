@@ -287,6 +287,7 @@ async def test_daytona_create_options_and_keep_alive(monkeypatch):
 
 
 async def test_daytona_registry_image_is_imported_through_a_build(monkeypatch):
+    pytest.importorskip("daytona")
     from daytona.v2 import ImageBuilder
 
     state = _patch_daytona(monkeypatch)
