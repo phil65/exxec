@@ -22,9 +22,9 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
     from types import TracebackType
 
-    from fsspec.implementations.dirfs import DirFileSystem  # type: ignore[import-untyped]
     from testcontainers.core.container import DockerContainer
 
+    from exxec.docker_provider.shared_dir_fs import SharedDirFileSystem
     from exxec.events import ExecutionEvent
     from exxec.models import Language, ServerInfo
     from exxec.process_handle import ProcessHandle
@@ -164,15 +164,19 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
             finally:
                 await super().__aexit__(exc_type, exc_val, exc_tb)
 
-    def get_fs(self) -> DirFileSystem:
-        """Return a DirFileSystem instance for the shared host directory."""
-        from fsspec.implementations.dirfs import DirFileSystem
+    def get_fs(self) -> SharedDirFileSystem:
+        """Return a filesystem for the shared host directory (the container's /workspace).
+
+        Symlinks the container put there are not followed out of the directory.
+        """
         from upathtools.filesystems import AsyncLocalFileSystem
+
+        from exxec.docker_provider.shared_dir_fs import SharedDirFileSystem
 
         if not self.host_workdir:
             msg = "Docker environment not started"
             raise RuntimeError(msg)
-        return DirFileSystem(path=self.host_workdir, fs=AsyncLocalFileSystem())
+        return SharedDirFileSystem(path=self.host_workdir, fs=AsyncLocalFileSystem())
 
     async def spawn(
         self,

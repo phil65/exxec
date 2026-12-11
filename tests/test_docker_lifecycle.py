@@ -117,3 +117,37 @@ async def test_javascript_dependencies_use_npm(fake_container):
     env = DockerExecutionEnvironment(dependencies=["lodash"], language="javascript")
     async with env:
         assert fake_container.instances[0].execs == [["npm", "install", "lodash"]]
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "symlink"), reason="symlinks")
+async def test_fs_does_not_follow_symlinks_out_of_the_shared_dir(tmp_path: Path) -> None:
+    """Code in the container can plant symlinks in /workspace (the host directory).
+
+    The environment's filesystem runs on the host: following such a link read (or
+    overwrote) any host file the user can reach, outside the container.
+    """
+    shared = tmp_path / "workspace"
+    (shared / "sub").mkdir(parents=True)
+    (shared / "sub" / "ok.txt").write_text("inside")
+    secret = tmp_path / "host_secret.txt"
+    secret.write_text("HOST-ONLY")
+    (shared / "leak").symlink_to(secret)
+    (shared / "dirlink").symlink_to(tmp_path)
+    (shared / "inner").symlink_to(shared / "sub")  # stays inside: fine
+
+    env = DockerExecutionEnvironment()
+    env.host_workdir = str(shared)
+    fs = env.get_fs()
+    assert await fs._cat_file("sub/ok.txt") == b"inside"
+    assert await fs._cat_file("inner/ok.txt") == b"inside"
+    with pytest.raises(PermissionError):
+        await fs._cat_file("leak")
+    with pytest.raises(PermissionError):
+        await fs._pipe_file("leak", b"overwritten")
+    with pytest.raises(PermissionError):
+        await fs._cat_file("dirlink/host_secret.txt")
+    with pytest.raises(PermissionError):
+        await fs._pipe_file("dirlink/new.txt", b"x")
+    assert secret.read_text() == "HOST-ONLY"
+    assert not (tmp_path / "new.txt").exists()
+    assert sorted(fs.ls("", detail=False)) == ["dirlink", "inner", "leak", "sub"]
