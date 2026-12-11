@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
     from types import TracebackType
 
-    from e2b import AsyncSandbox
+    from e2b import AsyncSandbox, CommandResult
     from upathtools.filesystems import E2BFS
 
     from exxec.events import ExecutionEvent
@@ -40,6 +40,25 @@ def _get_error_type(e: Exception) -> str:
             return "IndentationError"
         return "CommandError"
     return error_type
+
+
+def _limit(timeout: float | None) -> float:
+    """E2B command timeout: 0 disables it (the SDK's own default is 60 s)."""
+    return 0 if timeout is None else timeout
+
+
+async def _run(sandbox: AsyncSandbox, command: str, **kwargs: Any) -> CommandResult[str]:
+    """`commands.run`, returning a non-zero exit as a result instead of raising.
+
+    E2B raises `CommandExitException` (a `CommandResult` with output and exit code)
+    for every non-zero exit of a foreground command.
+    """
+    from e2b import CommandExitException
+
+    try:
+        return await sandbox.commands.run(command, **kwargs)
+    except CommandExitException as e:
+        return e
 
 
 def _get_execution_command(language: Language, script_path: str) -> str:
@@ -134,7 +153,7 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
                         argv = ["npm", "install", *self.dependencies]
                 if argv is not None:
                     cmd = shlex.join(argv)
-                    install_result = await self.sandbox.commands.run(cmd)
+                    install_result = await _run(self.sandbox, cmd)
                     if install_result.exit_code != 0:
                         output = "\n".join(
                             part for part in (install_result.stdout, install_result.stderr) if part
@@ -221,7 +240,12 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
             script_path = get_script_path(self.language)
             await sandbox.files.write(script_path, wrapped_code)
             command = _get_execution_command(self.language, script_path)
-            result = await sandbox.commands.run(command, envs=self.get_env())
+            result = await _run(
+                sandbox,
+                command,
+                envs=self.get_env(),
+                timeout=_limit(self.default_command_timeout),
+            )
             execution_result, error_info = parse_output(result.stdout)
             if result.exit_code == 0 and error_info is None:
                 return ExecutionResult(
@@ -260,11 +284,9 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
         start_time = time.time()
         effective_timeout = timeout if timeout is not None else self.default_command_timeout
         try:
-            # Only pass timeout if specified, otherwise let command run indefinitely
-            run_kwargs: dict[str, Any] = {"envs": self.get_env()}
-            if effective_timeout is not None:
-                run_kwargs["timeout"] = int(effective_timeout)
-            result = await sandbox.commands.run(command, **run_kwargs)
+            result = await _run(
+                sandbox, command, envs=self.get_env(), timeout=_limit(effective_timeout)
+            )
             success = result.exit_code == 0
             return ExecutionResult(
                 result=result.stdout if success else None,
@@ -272,6 +294,7 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
                 success=success,
                 error=result.stderr if not success else None,
                 error_type="CommandError" if not success else None,
+                exit_code=result.exit_code,
                 stdout=result.stdout,
                 stderr=result.stderr,
             )
@@ -305,9 +328,10 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
                     event = OutputEvent(process_id=process_id, data=line, stream="stderr")
                     stderr_events.append(event)
 
-            result = await sandbox.commands.run(
+            result = await _run(
+                sandbox,
                 command,
-                timeout=int(self.timeout),
+                timeout=self.timeout,
                 on_stdout=on_stdout,
                 on_stderr=on_stderr,
                 envs=self.get_env(),
@@ -358,15 +382,14 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
                     event = OutputEvent(process_id=process_id, data=line, stream="stderr")
                     stderr_events.append(event)
 
-            # Only pass timeout if specified, otherwise let command run indefinitely
-            run_kwargs: dict[str, Any] = {
-                "on_stdout": on_stdout,
-                "on_stderr": on_stderr,
-                "envs": self.get_env(),
-            }
-            if effective_timeout is not None:
-                run_kwargs["timeout"] = int(effective_timeout)
-            result = await sandbox.commands.run(command, **run_kwargs)
+            result = await _run(
+                sandbox,
+                command,
+                on_stdout=on_stdout,
+                on_stderr=on_stderr,
+                envs=self.get_env(),
+                timeout=_limit(effective_timeout),
+            )
 
             for event in stdout_events:
                 yield event
