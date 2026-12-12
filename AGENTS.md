@@ -39,7 +39,9 @@ the filesystem through fsspec. `exxec_config` provides pydantic configs that bui
   documents the output contract: raw text chunks, line breaks kept, arbitrary boundaries,
   incremental UTF-8 decoding; checked for every provider in `tests/test_output_contract.py`),
   `src/exxec/models.py` (`ExecutionResult`, `ServerInfo`, `Language`),
-  `src/exxec/parse_output.py` (wraps code in a runner script and parses its result),
+  `src/exxec/parse_output.py` (wraps code in a runner script and parses its result;
+  `ResultLineFilter` / `@hides_result_line` drop the wrapper's `__RESULT__` line from
+  every `stream_code` that runs wrapped code),
   `src/exxec/command_line.py` (shell quoting for local/remote/spawn command lines),
   `src/exxec/pep723.py` (inline script metadata for `execute_script`),
   `src/exxec/remote_callable.py` (`create_remote_callable`: run a Python callable remotely).

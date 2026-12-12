@@ -9,7 +9,7 @@ from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, 
 from exxec.exceptions import NotInitializedError
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
-from exxec.parse_output import get_script_path, parse_output, wrap_code
+from exxec.parse_output import get_script_path, hides_result_line, parse_output, wrap_code
 
 
 if TYPE_CHECKING:
@@ -321,6 +321,7 @@ class SpritesExecutionEnvironment(ExecutionEnvironment):
         except Exception as e:  # noqa: BLE001
             return ExecutionResult.failed(e, start_time)
 
+    @hides_result_line
     async def stream_code(self, code: str) -> AsyncIterator[ExecutionEvent]:
         """Execute code and stream events in the Sprites VM."""
         sprite = self._ensure_initialized()

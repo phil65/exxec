@@ -14,7 +14,7 @@ from exxec.base import ExecutionEnvironment
 from exxec.events import ProcessErrorEvent, ProcessStartedEvent
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
-from exxec.parse_output import parse_output, wrap_code
+from exxec.parse_output import hides_result_line, parse_output, wrap_code
 
 
 if TYPE_CHECKING:
@@ -346,6 +346,7 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
             stderr="",
         )
 
+    @hides_result_line
     async def stream_code(self, code: str) -> AsyncIterator[ExecutionEvent]:
         """Execute code and stream events in the Docker container."""
         from exxec.spawn_stream import stream_command_via_spawn

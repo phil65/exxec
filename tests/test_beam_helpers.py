@@ -55,7 +55,8 @@ def make_env(process: FakeProcess) -> BeamExecutionEnvironment:
 async def test_stream_code_reports_the_real_exit_code():
     env = make_env(FakeProcess(["hello\n"], exit_code=0))
     events = [e async for e in env.stream_code("print('hello')")]
-    assert [e.data for e in events if isinstance(e, OutputEvent)] == ["hello\n"]
+    # A trailing line break is held back (it could start the wrapper's result line)
+    assert "".join(e.data for e in events if isinstance(e, OutputEvent)) == "hello\n"
     assert isinstance(events[-1], ProcessCompletedEvent)
 
 

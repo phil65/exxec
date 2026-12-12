@@ -8,6 +8,7 @@ Environments that run here (local, isolated local, srt, Docker) run real process
 cloud providers are checked against fakes of their SDKs.
 """
 
+import os
 import platform
 import shutil
 import subprocess
@@ -17,7 +18,13 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from exxec import LocalExecutionEnvironment
-from exxec.events import OutputEvent, ProcessCompletedEvent
+from exxec.events import (
+    OutputEvent,
+    ProcessCompletedEvent,
+    ProcessErrorEvent,
+    ProcessStartedEvent,
+)
+from exxec.parse_output import ResultLineFilter, without_result_line
 from exxec.spawn_stream import decode_chunks
 
 
@@ -58,16 +65,9 @@ def _chunks(events: list[ExecutionEvent], stream: str | None = None) -> list[str
     ]
 
 
-def assert_contract(chunks: list[str], expected: str = EXPECTED, *, code: bool = False) -> None:
+def assert_contract(chunks: list[str], expected: str = EXPECTED) -> None:
     joined = "".join(chunks)
-    if code:
-        # Code runs in exxec's wrapper, which prints its result line ("\n__RESULT__ {...}")
-        # after the code's output.
-        joined, _, result = joined.rpartition("\n__RESULT__ ")
-        assert result.startswith("{")
-        # The wrapper print()s that line: on Windows its line break is "\r\n"
-        if sys.platform == "win32":
-            joined = joined.removesuffix("\r")
+    # For code this also checks that the wrapper's result line is not part of the output
     assert joined == expected
     assert all(chunks), "empty chunk"
     assert not any("�" in chunk for chunk in chunks), "UTF-8 split was broken"
@@ -186,7 +186,7 @@ async def test_stream_code_output_contract(factory: Callable[[], ExecutionEnviro
         events = [e async for e in env.stream_code(PYTHON_PRODUCER)]
     assert isinstance(events[-1], ProcessCompletedEvent), events[-1]
     chunks = _chunks(events)
-    assert_contract(chunks, code=True)
+    assert_contract(chunks)
     assert_streamed(chunks)
 
 
@@ -282,12 +282,13 @@ async def test_e2b_passes_chunks_through():
 
     env = E2bExecutionEnvironment()
     env.sandbox = Sandbox()  # type: ignore[assignment]
-    for events in (
-        [e async for e in env.stream_command("make")],
-        [e async for e in env.stream_code("print()")],
-    ):
-        assert _chunks(events, "stdout") == ["a\nb", "\r\n", "par", "tial\nä\nend"]
-        assert _chunks(events, "stderr") == ["\n"]
+    events = [e async for e in env.stream_command("make")]
+    assert _chunks(events, "stdout") == ["a\nb", "\r\n", "par", "tial\nä\nend"]
+    assert _chunks(events, "stderr") == ["\n"]
+    # stream_code holds back a line break that could start the wrapper's result line
+    events = [e async for e in env.stream_code("print()")]
+    assert _chunks(events, "stdout") == ["a\nb", "\r\npar", "tial\nä\nend"]
+    assert _chunks(events, "stderr") == ["\n"]
 
 
 async def test_hopx_yields_whole_output():
@@ -393,13 +394,11 @@ async def test_vercel_decodes_reads_incrementally():
 
     env = VercelExecutionEnvironment(default_command_timeout=None)
     env.sandbox = Sandbox()  # type: ignore[assignment]
-    for events in (
-        [e async for e in env.stream_command("make")],
-        [e async for e in env.stream_code("print()")],
-    ):
-        chunks = _chunks(events)
-        assert_contract(chunks)
-        assert chunks == ["a\nb\r", "\npar", "tial\n", "ä\nend"]
+    chunks = _chunks([e async for e in env.stream_command("make")])
+    assert_contract(chunks)
+    assert chunks == ["a\nb\r", "\npar", "tial\n", "ä\nend"]
+    chunks = _chunks([e async for e in env.stream_code("print()")])
+    assert_contract(chunks)
 
 
 async def test_beam_stream_code_keeps_line_breaks():
@@ -432,3 +431,192 @@ async def test_beam_stream_code_keeps_line_breaks():
     env.instance = Instance()  # type: ignore[assignment]
     events = [e async for e in env.stream_code("print()")]
     assert_contract(_chunks(events))
+
+
+# --- the wrapper's result line ----------------------------------------------------------
+# Wrapped code ends its output with the wrapper's "\n__RESULT__ {json}\n" ("\r\n" on
+# Windows): an internal protocol line that stream_code() must not pass on as output.
+
+RESULT = 42
+OK_LINE = f'__RESULT__ {{"result": {RESULT}, "success": true}}'
+ERROR_LINE = (
+    '__RESULT__ {"success": false, "error": "boom", "type": "ValueError", '
+    '"traceback": "Traceback (most recent call last):\\nValueError: boom\\n"}'
+)
+USER_OUTPUTS = [
+    pytest.param("", id="empty"),
+    pytest.param("hi", id="no-trailing-newline"),
+    pytest.param("hi\n", id="trailing-newline"),
+    pytest.param("a\r\nb\r\n", id="crlf"),
+    pytest.param("\n\n", id="blank-lines"),
+    pytest.param("x\r", id="trailing-cr"),
+    pytest.param("say __RESULT__ {}\n", id="marker-mid-line"),
+    pytest.param("__RESULT__ fake\nmore\n", id="marker-earlier-line"),
+    pytest.param("a\n__RESULT__ fake\n", id="marker-line-before-wrapper"),
+    pytest.param("__RES", id="marker-prefix-no-newline"),
+    pytest.param("a\n__RES", id="marker-prefix-own-line"),
+]
+
+
+def _run_filter(chunks: list[str]) -> tuple[str, ResultLineFilter]:
+    line_filter = ResultLineFilter()
+    out = [line_filter.feed(chunk) for chunk in chunks]
+    out.append(line_filter.finish())
+    return "".join(out), line_filter
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("user", USER_OUTPUTS)
+def test_result_line_dropped_at_every_split(user: str, newline: str):
+    stream = f"{user}{newline}{OK_LINE}{newline}"
+    for i in range(len(stream) + 1):
+        out, line_filter = _run_filter([stream[:i], stream[i:]])
+        assert out == user, f"split at {i}: {stream[:i]!r} | {stream[i:]!r}"
+        assert line_filter.found
+        assert (line_filter.result, line_filter.error) == (RESULT, None)
+    out, line_filter = _run_filter(list(stream))  # one character per chunk
+    assert out == user
+    assert line_filter.result == RESULT
+
+
+@pytest.mark.parametrize(
+    # Output ending in a marker line of its own can't be told from the wrapper's
+    "user",
+    [p for p in USER_OUTPUTS if p.id != "marker-line-before-wrapper"],
+)
+def test_output_without_result_line_passes_unchanged(user: str):
+    for i in range(len(user) + 1):
+        out, line_filter = _run_filter([user[:i], user[i:]])
+        assert out == user
+        assert not line_filter.found
+
+
+def test_result_line_without_its_line_break():
+    out, line_filter = _run_filter(["hi\n", f"\n{OK_LINE}"])
+    assert out == "hi\n"
+    assert line_filter.result == RESULT
+
+
+def test_result_line_error():
+    out, line_filter = _run_filter(["oops\n", f"\n{ERROR_LINE}\n"])
+    assert out == "oops\n"
+    assert line_filter.error == {
+        "error": "boom",
+        "type": "ValueError",
+        "traceback": "Traceback (most recent call last):\nValueError: boom\n",
+    }
+
+
+def test_result_line_followed_by_output_is_user_output():
+    # The wrapper's line is the program's last output: a marker line with output after it
+    # came from the user's code
+    stream = f"\n{OK_LINE}\nlater\n"
+    out, line_filter = _run_filter([stream])
+    assert out == stream
+    assert not line_filter.found
+
+
+def test_marker_without_the_wrappers_line_break_is_user_output():
+    out, line_filter = _run_filter([f"{OK_LINE}\n"])
+    assert out == f"{OK_LINE}\n"
+    assert not line_filter.found
+
+
+@pytest.mark.parametrize(
+    ("chunk", "passed"),
+    [
+        ("abc", "abc"),
+        ("abc\n", "abc"),  # the line break may be the wrapper's
+        ("abc\r", "abc"),  # may become "\r\n"
+        ("abc\r\n", "abc"),
+        ("abc\n__RES", "abc"),
+        ("abc\n__RESULT__ {", "abc"),
+        ("abc\n__RESX", "abc\n__RESX"),
+        ("abc\n\n", "abc\n"),
+        ("abc\nd", "abc\nd"),
+        ("__RES", "__RES"),  # not at the start of a line
+    ],
+)
+def test_only_a_possible_result_line_is_held_back(chunk: str, passed: str):
+    assert ResultLineFilter().feed(chunk) == passed
+
+
+async def _events(*events: ExecutionEvent) -> AsyncIterator[ExecutionEvent]:
+    for event in events:
+        yield event
+
+
+async def test_without_result_line_events():
+    pid = "p"
+    events = [
+        e
+        async for e in without_result_line(
+            _events(
+                ProcessStartedEvent(process_id=pid, command="x"),
+                OutputEvent(process_id=pid, data="hi\n", stream="stdout"),
+                OutputEvent(process_id=pid, data="warn\n", stream="stderr"),
+                OutputEvent(process_id=pid, data=f"\n{OK_LINE}\n", stream="stdout"),
+                ProcessCompletedEvent(process_id=pid, exit_code=0),
+            )
+        )
+    ]
+    assert [(e.stream, e.data) for e in events if isinstance(e, OutputEvent)] == [
+        ("stdout", "hi"),
+        ("stderr", "warn\n"),
+        ("stdout", "\n"),
+    ]
+    assert isinstance(events[-1], ProcessCompletedEvent)
+
+
+async def test_without_result_line_reports_the_code_error():
+    pid = "p"
+    events = [
+        e
+        async for e in without_result_line(
+            _events(
+                ProcessStartedEvent(process_id=pid, command="x"),
+                OutputEvent(process_id=pid, data=f"oops\n\n{ERROR_LINE}\n", stream="combined"),
+                ProcessCompletedEvent(process_id=pid, exit_code=0),
+            )
+        )
+    ]
+    assert _chunks(events) == ["oops\n"]
+    error = events[-1]
+    assert isinstance(error, ProcessErrorEvent)
+    assert error.error_type == "ValueError"
+    assert error.error == "Traceback (most recent call last):\nValueError: boom\n"
+    assert error.exit_code == 0
+
+
+async def test_without_result_line_keeps_process_errors():
+    # A failed process (no result line) keeps its own error event
+    pid = "p"
+    failed = ProcessErrorEvent(process_id=pid, error="exit 1", error_type="ProcessError")
+    events = [
+        e
+        async for e in without_result_line(
+            _events(OutputEvent(process_id=pid, data="out\n", stream="stdout"), failed)
+        )
+    ]
+    assert _chunks(events) == ["out", "\n"]
+    assert events[-1] is failed
+
+
+async def test_local_stream_code_hides_the_result_line():
+    # print() writes os.linesep on Windows; the wrapper's own line too
+    nl = os.linesep
+    code = "print('one')\nprint('two', end='')\n_result = 42"
+    async with LocalExecutionEnvironment(isolated=True) as env:
+        events = [e async for e in env.stream_code(code)]
+        assert isinstance(events[-1], ProcessCompletedEvent), events[-1]
+        assert "".join(_chunks(events)) == f"one{nl}two"
+
+        code = "def main():\n    print('before')\n    raise ValueError('boom')"
+        events = [e async for e in env.stream_code(code)]
+    assert "".join(_chunks(events)) == f"before{nl}"
+    error = events[-1]
+    assert isinstance(error, ProcessErrorEvent), error
+    assert error.error_type == "ValueError"
+    assert error.error.startswith("Traceback")
+    assert "ValueError: boom" in error.error
+    assert error.exit_code == 0

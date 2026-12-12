@@ -118,7 +118,9 @@ if not result.success:
 
 `stream_code()` and `stream_command()` yield typed events (`ProcessStartedEvent`,
 `OutputEvent`, `ProcessCompletedEvent`, `ProcessErrorEvent`); `execute_stream()` and
-`execute_command_stream()` yield plain output lines.
+`execute_command_stream()` yield the output text only. Output comes as raw chunks (line
+breaks kept, chunk boundaries arbitrary), and streamed code output is the code's own:
+exxec's internal result line is not part of it.
 
 ### Processes and terminals
 

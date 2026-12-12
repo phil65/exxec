@@ -9,7 +9,7 @@ from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, 
 from exxec.exceptions import NotInitializedError
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
-from exxec.parse_output import get_script_path, parse_output, wrap_code
+from exxec.parse_output import get_script_path, hides_result_line, parse_output, wrap_code
 
 
 if TYPE_CHECKING:
@@ -302,6 +302,7 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
             error_type = _get_error_type(e)
             return ExecutionResult.failed(e, start_time, error_type=error_type)
 
+    @hides_result_line
     async def stream_code(self, code: str) -> AsyncIterator[ExecutionEvent]:
         """Execute code and stream events in the E2B sandbox."""
         sandbox = self._ensure_initialized()

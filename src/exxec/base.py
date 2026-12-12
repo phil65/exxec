@@ -332,7 +332,10 @@ class ExecutionEnvironment(ABC):
         """Execute code and stream events (required).
 
         Output comes as `OutputEvent`s holding raw chunks: line breaks kept, chunk
-        boundaries arbitrary (see `OutputEvent` for the full contract).
+        boundaries arbitrary (see `OutputEvent` for the full contract). Where the code
+        runs in exxec's wrapper script, the wrapper's own result line is not part of the
+        output (`parse_output.without_result_line()`), and an exception raised by the
+        code ends the stream with a `ProcessErrorEvent` (its traceback as `error`).
 
         Args:
             code: Code to execute

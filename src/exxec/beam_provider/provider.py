@@ -14,7 +14,7 @@ from exxec.events import (
 )
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
-from exxec.parse_output import parse_command, parse_output, wrap_code
+from exxec.parse_output import hides_result_line, parse_command, parse_output, wrap_code
 
 
 if TYPE_CHECKING:
@@ -225,6 +225,7 @@ class BeamExecutionEnvironment(ExecutionEnvironment):
         except Exception as e:  # noqa: BLE001
             return ExecutionResult.failed(e, start_time)
 
+    @hides_result_line
     async def stream_code(self, code: str) -> AsyncIterator[ExecutionEvent]:
         """Execute code and stream events using Beam's real-time streaming."""
         from beam import SandboxProcess

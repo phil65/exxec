@@ -18,7 +18,7 @@ from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, 
 from exxec.local_provider.utils import StreamCapture, find_executable
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
-from exxec.parse_output import parse_output, wrap_code
+from exxec.parse_output import hides_result_line, parse_output, wrap_code
 
 
 if TYPE_CHECKING:
@@ -565,6 +565,7 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
         except Exception as e:  # noqa: BLE001
             yield ProcessErrorEvent.failed(e, process_id=process_id)
 
+    @hides_result_line
     async def _stream_code_subprocess(
         self, code: str, process_id: str
     ) -> AsyncIterator[ExecutionEvent]:

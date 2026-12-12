@@ -1,8 +1,29 @@
 """Output parsing utilities."""
 
+import functools
+import re
 import shlex
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 import uuid
+
+from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent
+
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Callable
+
+    from exxec.events import ExecutionEvent
+
+
+RESULT_MARKER = "__RESULT__"
+"""Starts the line the code wrappers print after the code's output."""
+
+
+def _parse_result_line(line: str) -> dict[str, Any]:
+    """Load the JSON of a result line (raises `anyenv.JsonLoadError`)."""
+    import anyenv
+
+    return anyenv.load_json(line[len(RESULT_MARKER) :].strip(), return_type=dict)
 
 
 def parse_output(output: str) -> tuple[Any, dict[str, Any] | None]:
@@ -13,9 +34,8 @@ def parse_output(output: str) -> tuple[Any, dict[str, Any] | None]:
         lines = output.strip().split("\n")
         # The wrapper prints its result line last: a marker in the user's output must not win
         for line in reversed(lines):
-            if line.startswith("__RESULT__"):
-                result_json = line[len("__RESULT__") :].strip()
-                result_data = anyenv.load_json(result_json, return_type=dict)
+            if line.startswith(RESULT_MARKER):
+                result_data = _parse_result_line(line)
 
                 if result_data.get("success", False):
                     return result_data.get("result"), None
@@ -32,6 +52,149 @@ def parse_output(output: str) -> tuple[Any, dict[str, Any] | None]:
         return None, {"error": str(e), "type": type(e).__name__}
     else:
         return None, {"error": "No execution result found", "type": "ParseError"}
+
+
+_RESULT_SEGMENT = re.compile(r"(\r?\n)(__RESULT__[^\n]*?)(\r?\n)?")
+
+
+class ResultLineFilter:
+    r"""Removes the wrapper's result line from streamed output, keeping the raw chunks.
+
+    The code wrappers below end the program's output with `"\n__RESULT__ {json}\n"`
+    (`"\r\n"` where print() translates line breaks, e.g. Python on Windows). Fed the
+    output chunks in order, the filter passes everything else on unchanged and drops
+    exactly that segment: its leading line break and the result line with its line break.
+    It holds back only a tail that could still become the segment: a last line break,
+    plus the line after it while that line is a prefix of the marker or starts with it.
+    A result line counts only as the final output: one followed by more output came
+    from the code itself and is passed on (`parse_output()` takes the last marker line).
+
+    After `finish()`, `found` tells whether the result line was there, and `result` /
+    `error` hold what it reported (`error` has `error`, `type` and, if the wrapper
+    caught an exception, `traceback`).
+    """
+
+    def __init__(self) -> None:
+        self._held = ""
+        self.found = False
+        self.result: Any = None
+        self.error: dict[str, Any] | None = None
+
+    def feed(self, chunk: str) -> str:
+        """Take the next output chunk; return the text that can be passed on now."""
+        text = self._held + chunk
+        cut = self._hold_from(text)
+        self._held = text[cut:]
+        return text[:cut]
+
+    def finish(self) -> str:
+        """End of output: return the held tail unless it is the wrapper's result line."""
+        held, self._held = self._held, ""
+        match = _RESULT_SEGMENT.fullmatch(held)
+        if match is None:
+            return held
+        leading, line, trailing = match.groups()
+        self.found = True
+        try:
+            data = _parse_result_line(line)
+        except Exception as e:  # noqa: BLE001
+            self.error = {"error": f"Failed to parse result: {e}", "type": "JSONDecodeError"}
+        else:
+            if data.get("success", False):
+                self.result = data.get("result")
+            else:
+                self.error = {
+                    "error": data.get("error", "Unknown error"),
+                    "type": data.get("type", "Unknown"),
+                }
+                if data.get("traceback"):
+                    self.error["traceback"] = data["traceback"]
+        # print() writes both of its line breaks the same way: a "\r" before a plain
+        # "\n" belongs to the code's output
+        return "\r" if leading == "\r\n" and trailing == "\n" else ""
+
+    @staticmethod
+    def _hold_from(text: str) -> int:
+        """Index from which `text` could still be (part of) the result segment."""
+        end = len(text)
+        newline = text.rfind("\n")
+        if newline == -1:
+            # A "\r" may become the wrapper's "\r\n"
+            return end - 1 if text.endswith("\r") else end
+        start = newline - 1 if newline > 0 and text[newline - 1] == "\r" else newline
+        rest = text[newline + 1 :]
+        if not rest:
+            # A finished line: the line break may be the wrapper's leading one, or end
+            # its result line
+            previous = text.rfind("\n", 0, start)
+            if previous != -1 and text[previous + 1 : start].startswith(RESULT_MARKER):
+                return previous - 1 if previous > 0 and text[previous - 1] == "\r" else previous
+            return start
+        if RESULT_MARKER.startswith(rest) or rest.startswith(RESULT_MARKER):
+            return start
+        return end - 1 if rest.endswith("\r") else end
+
+
+async def without_result_line(
+    events: AsyncIterator[ExecutionEvent],
+) -> AsyncIterator[ExecutionEvent]:
+    """Pass on the events of wrapped code without the wrapper's result line.
+
+    stdout / combined output goes through a `ResultLineFilter` (stderr is passed on as
+    it is); a held tail is flushed before the completion or error event. When the result
+    line reports an exception raised by the code, a `ProcessErrorEvent` (with the
+    traceback as `error` if there is one) replaces the `ProcessCompletedEvent`.
+    """
+    line_filter = ResultLineFilter()
+    process_id: str | None = None
+    stream: Literal["stdout", "combined"] = "stdout"
+
+    def flush() -> OutputEvent | None:
+        rest = line_filter.finish()
+        if rest and process_id is not None:
+            return OutputEvent(process_id=process_id, data=rest, stream=stream)
+        return None
+
+    try:
+        async for event in events:
+            match event:
+                case OutputEvent(stream="stdout" | "combined" as out_stream):
+                    process_id, stream = event.process_id, out_stream
+                    if data := line_filter.feed(event.data):
+                        yield OutputEvent(process_id=process_id, data=data, stream=stream)
+                case ProcessCompletedEvent() | ProcessErrorEvent():
+                    if flushed := flush():
+                        yield flushed
+                    error = line_filter.error
+                    if isinstance(event, ProcessCompletedEvent) and error is not None:
+                        yield ProcessErrorEvent(
+                            process_id=event.process_id,
+                            error=error.get("traceback") or error["error"],
+                            error_type=error["type"],
+                            exit_code=event.exit_code,
+                        )
+                    else:
+                        yield event
+                case _:
+                    yield event
+        if flushed := flush():
+            yield flushed
+    finally:
+        # Closing this stream closes the provider's, which stops the process
+        if (aclose := getattr(events, "aclose", None)) is not None:
+            await aclose()
+
+
+def hides_result_line[**P](
+    stream: Callable[P, AsyncIterator[ExecutionEvent]],
+) -> Callable[P, AsyncIterator[ExecutionEvent]]:
+    """Decorate a `stream_code` that runs wrapped code: see `without_result_line()`."""
+
+    @functools.wraps(stream)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> AsyncIterator[ExecutionEvent]:
+        return without_result_line(stream(*args, **kwargs))
+
+    return wrapper
 
 
 # The wrappers print their result line after a line break: output of the user's code
