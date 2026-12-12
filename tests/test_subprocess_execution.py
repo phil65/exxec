@@ -126,8 +126,9 @@ for i in range(3):
     async with LocalExecutionEnvironment(isolated=True) as env:
         output = "".join([chunk async for chunk in env.execute_stream(code)])
 
-    # Raw chunks: joined, they are the output (followed by the wrapper's result line)
-    assert output.startswith("Line 1\nLine 2\nLine 3\n")
+    # Raw chunks: joined, they are the output (followed by the wrapper's result line).
+    # print() on Windows writes "\r\n" itself: that is the child's output as produced.
+    assert output.replace("\r\n", "\n").startswith("Line 1\nLine 2\nLine 3\n")
 
 
 if __name__ == "__main__":

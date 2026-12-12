@@ -65,6 +65,9 @@ def assert_contract(chunks: list[str], expected: str = EXPECTED, *, code: bool =
         # after the code's output.
         joined, _, result = joined.rpartition("\n__RESULT__ ")
         assert result.startswith("{")
+        # The wrapper print()s that line: on Windows its line break is "\r\n"
+        if sys.platform == "win32":
+            joined = joined.removesuffix("\r")
     assert joined == expected
     assert all(chunks), "empty chunk"
     assert not any("�" in chunk for chunk in chunks), "UTF-8 split was broken"
@@ -174,7 +177,6 @@ async def test_stream_command_output_contract(factory: Callable[[], ExecutionEnv
     assert_streamed(chunks)
 
 
-@posix_only
 @pytest.mark.parametrize(
     "factory",
     [p for p in ENVIRONMENTS if p.id != "local"],  # in-process: see below

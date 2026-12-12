@@ -23,11 +23,12 @@ SYNCHRONIZE_AND_QUERY = 0x00100000 | 0x1000
 
 async def test_raw_chunks_and_completion(tmp_path: Path) -> None:
     script = tmp_path / "emit.py"
-    script.write_text("import sys\nsys.stdout.write('a\\r\\nb\\n\\nlast')\n")
+    # Bytes, not text: a text-mode stdout on Windows would itself turn "\n" into "\r\n"
+    script.write_text("import sys\nsys.stdout.buffer.write(b'a\\r\\nb\\n\\nlast')\n")
     async with LocalExecutionEnvironment() as env:
         events = [event async for event in env.stream_command(f'"{PY}" "{script}"')]
     output = "".join(event.data for event in events if isinstance(event, OutputEvent))
-    assert output == "a\r\nb\n\nlast"
+    assert output == "a\r\nb\n\nlast"  # exactly as written: no newline translation
     assert isinstance(events[-1], ProcessCompletedEvent)
 
 
