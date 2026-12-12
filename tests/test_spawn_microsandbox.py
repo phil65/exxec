@@ -167,8 +167,8 @@ async def test_stream_command_is_real_time(msb_env: MicrosandboxExecutionEnviron
         events.append(event)
         if isinstance(event, OutputEvent):
             stamps.append(loop.time())
-    lines = [e.data for e in events if isinstance(e, OutputEvent)]
-    assert lines == ["one", "two"]
+    chunks = [e.data for e in events if isinstance(e, OutputEvent)]
+    assert chunks == ["one\n", "two\n"]
     assert isinstance(events[-1], ProcessCompletedEvent)
     # "one" arrives before the sleep finishes, i.e. streamed rather than buffered.
     assert stamps[1] - stamps[0] > 0.5  # noqa: PLR2004

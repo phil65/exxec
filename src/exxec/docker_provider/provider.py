@@ -380,7 +380,7 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
         *,
         timeout: float | None = None,
     ) -> AsyncIterator[ExecutionEvent]:
-        """Execute a shell command in /workspace and stream its output line by line.
+        """Execute a shell command in /workspace and stream its output as it is produced.
 
         Args:
             command: Shell command line
@@ -388,7 +388,7 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
                 on expiry the process group is killed.
 
         Yields:
-            Started, output (one per line) and completed/error events
+            Started, output (raw chunks, see `OutputEvent`) and completed/error events
         """
         from exxec.spawn_stream import stream_command_via_spawn
 

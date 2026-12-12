@@ -12,6 +12,7 @@ from exxec.exceptions import NotInitializedError
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
 from exxec.parse_output import get_script_path, parse_output, wrap_code
+from exxec.spawn_stream import decode_chunks
 
 
 logger = get_logger(__name__)
@@ -313,8 +314,8 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
             process_id = command.id
             yield ProcessStartedEvent(process_id=process_id, command=f"execute({len(code)} chars)")
             if command.stdout:
-                async for line in _iter_lines(command.stdout):
-                    yield OutputEvent(process_id=process_id, data=line, stream="combined")
+                async for chunk in decode_chunks(_iter_reads(command.stdout)):
+                    yield OutputEvent(process_id=process_id, data=chunk, stream="combined")
 
             exit_code = await command.wait()
             if exit_code == 0:
@@ -387,8 +388,8 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
                 cmd, args or None, env=self.get_env(), stderr=subprocess.STDOUT
             )
             if async_cmd.stdout:
-                async for line in _iter_lines(async_cmd.stdout):
-                    yield OutputEvent(process_id=process_id, data=line, stream="combined")
+                async for chunk in decode_chunks(_iter_reads(async_cmd.stdout)):
+                    yield OutputEvent(process_id=process_id, data=chunk, stream="combined")
 
             exit_code = await async_cmd.wait()
             # Exit code 124 is timeout's exit code when command times out
@@ -433,11 +434,17 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
                 return ("python3", [script_path])
 
 
-async def _iter_lines(reader: ByteReader) -> AsyncIterator[str]:
-    """Yield non-empty decoded lines from a Vercel command output reader."""
-    while line := await reader.readline():
-        if (text := line.decode(errors="replace").rstrip("\r\n")).strip():
-            yield text
+async def _iter_reads(reader: ByteReader) -> AsyncIterator[bytes]:
+    """Yield what each read of a Vercel command output reader returns."""
+    import anyio
+
+    from exxec.vercel_provider.process_handle import READ_CHUNK_SIZE
+
+    while True:
+        try:
+            yield await reader.receive(READ_CHUNK_SIZE)
+        except anyio.EndOfStream:
+            return
 
 
 if __name__ == "__main__":

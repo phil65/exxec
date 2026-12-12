@@ -124,14 +124,10 @@ for i in range(3):
 """
 
     async with LocalExecutionEnvironment(isolated=True) as env:
-        lines = [line async for line in env.execute_stream(code)]
+        output = "".join([chunk async for chunk in env.execute_stream(code)])
 
-    # Should get the three print lines
-    output_lines = [line for line in lines if line.startswith("Line")]
-    assert len(output_lines) == 3  # noqa: PLR2004
-    assert "Line 1" in output_lines[0]
-    assert "Line 2" in output_lines[1]
-    assert "Line 3" in output_lines[2]
+    # Raw chunks: joined, they are the output (followed by the wrapper's result line)
+    assert output.startswith("Line 1\nLine 2\nLine 3\n")
 
 
 if __name__ == "__main__":

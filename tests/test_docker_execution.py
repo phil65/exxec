@@ -116,11 +116,9 @@ for i in range(3):
 """
 
     async with DockerExecutionEnvironment() as env:
-        lines = [line async for line in env.execute_stream(code)]
+        output = "".join([chunk async for chunk in env.execute_stream(code)])
 
-    # Should get the three print lines
-    output_lines = [line for line in lines if line.startswith("Line") or "Line" in line]
-    assert len(output_lines) >= 3  # noqa: PLR2004
+    assert output.startswith("Line 1\nLine 2\nLine 3\n")
 
 
 if __name__ == "__main__":

@@ -317,15 +317,13 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
             stderr_events: list[OutputEvent] = []
 
             def on_stdout(data: str) -> None:
-                line = data.rstrip("\n\r")
-                if line:
-                    event = OutputEvent(process_id=process_id, data=line, stream="stdout")
+                if data:
+                    event = OutputEvent(process_id=process_id, data=data, stream="stdout")
                     stdout_events.append(event)
 
             def on_stderr(data: str) -> None:
-                line = data.rstrip("\n\r")
-                if line:
-                    event = OutputEvent(process_id=process_id, data=line, stream="stderr")
+                if data:
+                    event = OutputEvent(process_id=process_id, data=data, stream="stderr")
                     stderr_events.append(event)
 
             result = await _run(
@@ -371,15 +369,13 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
             stderr_events = []
 
             def on_stdout(data: str) -> None:
-                line = data.rstrip("\n\r")
-                if line:
-                    event = OutputEvent(process_id=process_id, data=line, stream="stdout")
+                if data:
+                    event = OutputEvent(process_id=process_id, data=data, stream="stdout")
                     stdout_events.append(event)
 
             def on_stderr(data: str) -> None:
-                line = data.rstrip("\n\r")
-                if line:
-                    event = OutputEvent(process_id=process_id, data=line, stream="stderr")
+                if data:
+                    event = OutputEvent(process_id=process_id, data=data, stream="stderr")
                     stderr_events.append(event)
 
             result = await _run(

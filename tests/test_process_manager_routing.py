@@ -186,8 +186,8 @@ async def test_env_exit_cleans_up_running_processes() -> None:
 async def test_streaming_routes_through_stream_command() -> None:
     env = RecordingEnvironment(
         events=[
-            OutputEvent(process_id="p", data="line one", stream="combined"),
-            OutputEvent(process_id="p", data="line two", stream="combined"),
+            OutputEvent(process_id="p", data="line one\nline ", stream="combined"),
+            OutputEvent(process_id="p", data="two\n", stream="combined"),
             ProcessCompletedEvent(process_id="p", exit_code=0),
         ]
     )

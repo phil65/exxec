@@ -552,7 +552,7 @@ os.environ['TOOL_SERVER_PORT'] = '{self.server_info.port}'
         *,
         timeout: float | None = None,
     ) -> AsyncIterator[ExecutionEvent]:
-        """Execute a command (login shell, working dir) and stream its output line by line.
+        """Execute a command (login shell, working dir) and stream its output as produced.
 
         Args:
             command: Shell command line
@@ -560,8 +560,8 @@ os.environ['TOOL_SERVER_PORT'] = '{self.server_info.port}'
                 on expiry the process is killed.
 
         Yields:
-            Started, output (one per line, stdout and stderr in order) and
-            completed/error events
+            Started, output (raw chunks, stdout and stderr in order, see `OutputEvent`)
+            and completed/error events
         """
         from exxec.spawn_stream import stream_command_via_spawn
 

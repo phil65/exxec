@@ -64,9 +64,9 @@ async def main():
         cmd = await env.execute_command("echo hi")
         print(cmd.exit_code, cmd.stdout)  # 0 hi
 
-        # Stream a command's output line by line
-        async for line in env.execute_command_stream("echo a; echo b"):
-            print(line)
+        # Stream a command's output as it is produced: raw chunks, line breaks kept
+        async for chunk in env.execute_command_stream("echo a; echo b"):
+            print(chunk, end="")
 
 
 asyncio.run(main())

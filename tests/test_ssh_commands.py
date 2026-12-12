@@ -77,14 +77,14 @@ async def test_execute_command_builtins_with_timeout(env: SshExecutionEnvironmen
 async def test_stream_command_exit_code_and_order(env: SshExecutionEnvironment):
     cmd = "echo one; echo two >&2; echo three; exit 3"
     events = [e async for e in env.stream_command(cmd)]
-    assert [e.data for e in events if isinstance(e, OutputEvent)] == ["one", "two", "three"]
+    assert "".join(e.data for e in events if isinstance(e, OutputEvent)) == "one\ntwo\nthree\n"
     assert isinstance(events[-1], ProcessErrorEvent)
     assert events[-1].exit_code == 3  # noqa: PLR2004
 
 
 async def test_stream_command_builtins(env: SshExecutionEnvironment):
     events = [e async for e in env.stream_command("cd / && pwd")]
-    assert [e.data for e in events if isinstance(e, OutputEvent)] == ["/"]
+    assert "".join(e.data for e in events if isinstance(e, OutputEvent)) == "/\n"
     assert isinstance(events[-1], ProcessCompletedEvent)
 
 

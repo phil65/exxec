@@ -21,13 +21,13 @@ WAIT_TIMEOUT = 0x102
 SYNCHRONIZE_AND_QUERY = 0x00100000 | 0x1000
 
 
-async def test_lines_and_completion(tmp_path: Path) -> None:
+async def test_raw_chunks_and_completion(tmp_path: Path) -> None:
     script = tmp_path / "emit.py"
     script.write_text("import sys\nsys.stdout.write('a\\r\\nb\\n\\nlast')\n")
     async with LocalExecutionEnvironment() as env:
         events = [event async for event in env.stream_command(f'"{PY}" "{script}"')]
-    lines = [event.data for event in events if isinstance(event, OutputEvent)]
-    assert lines == ["a", "b", "", "last"]
+    output = "".join(event.data for event in events if isinstance(event, OutputEvent))
+    assert output == "a\r\nb\n\nlast"
     assert isinstance(events[-1], ProcessCompletedEvent)
 
 
@@ -42,8 +42,9 @@ async def test_nonzero_exit_code() -> None:
 @posix_only
 async def test_honours_env_cwd(tmp_path: Path) -> None:
     async with LocalExecutionEnvironment(cwd=str(tmp_path)) as env:
-        lines = [e.data async for e in env.stream_command("pwd") if isinstance(e, OutputEvent)]
-    assert os.path.realpath(lines[0]) == os.path.realpath(tmp_path)
+        events = [e async for e in env.stream_command("pwd")]
+    out = "".join(e.data for e in events if isinstance(e, OutputEvent))
+    assert os.path.realpath(out.rstrip("\n")) == os.path.realpath(tmp_path)
 
 
 @posix_only
@@ -54,7 +55,8 @@ async def test_timeout_is_total_and_kills_children() -> None:
         events = [event async for event in env.stream_command(command, timeout=0.5)]
     assert isinstance(events[-1], ProcessErrorEvent)
     assert events[-1].error_type == "TimeoutError"
-    child_pid = int(next(e.data for e in events if isinstance(e, OutputEvent)))
+    output = "".join(e.data for e in events if isinstance(e, OutputEvent))
+    child_pid = int(output.splitlines()[0])
     await asyncio.sleep(0.2)
     with pytest.raises(ProcessLookupError):
         os.kill(child_pid, 0)

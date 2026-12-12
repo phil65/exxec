@@ -80,7 +80,7 @@ async def test_failed_code_keeps_output():
 async def test_stream_command_failure_yields_output_and_exit_code():
     env = make_env(FakeSandbox(stdout="out\n", stderr="err\n", exit_code=2))
     events = [e async for e in env.stream_command("false")]
-    assert [e.data for e in events if isinstance(e, OutputEvent)] == ["out", "err"]
+    assert [e.data for e in events if isinstance(e, OutputEvent)] == ["out\n", "err\n"]
     assert isinstance(events[-1], ProcessErrorEvent)
     assert events[-1].exit_code == 2  # noqa: PLR2004
 
@@ -88,7 +88,7 @@ async def test_stream_command_failure_yields_output_and_exit_code():
 async def test_stream_code_failure_yields_output_and_exit_code():
     env = make_env(FakeSandbox(stdout="out\n", exit_code=1))
     events = [e async for e in env.stream_code("raise SystemExit(1)")]
-    assert [e.data for e in events if isinstance(e, OutputEvent)] == ["out"]
+    assert [e.data for e in events if isinstance(e, OutputEvent)] == ["out\n"]
     assert isinstance(events[-1], ProcessErrorEvent)
     assert events[-1].exit_code == 1
 

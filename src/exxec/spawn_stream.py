@@ -1,8 +1,9 @@
 """`stream_command()` implemented on top of `spawn()`.
 
 Environments with `supports_spawn` can delegate `stream_command()` here to get real
-streaming with uniform semantics: one output event per line, a total time limit
-that kills the process (group), and termination when the stream is closed.
+streaming with uniform semantics: one output event per read (raw chunks, line breaks
+kept, see `OutputEvent`), a total time limit that kills the process (group), and
+termination when the stream is closed.
 """
 
 import asyncio
@@ -27,7 +28,7 @@ async def stream_command_via_spawn(
     process_id: str,
     display_command: str | None = None,
 ) -> AsyncIterator[ExecutionEvent]:
-    """Run a shell command via `env.spawn()` and stream its output line by line.
+    """Run a shell command via `env.spawn()` and stream its output as it is produced.
 
     Args:
         env: Environment with `supports_spawn`
@@ -38,7 +39,7 @@ async def stream_command_via_spawn(
         display_command: Command shown in the started event (defaults to `command`)
 
     Yields:
-        Started, output (one per line) and completed/error events
+        Started, output (raw chunks, see `OutputEvent`) and completed/error events
     """
     effective_timeout = timeout if timeout is not None else env.default_command_timeout
     yield ProcessStartedEvent(process_id=process_id, command=display_command or command)
@@ -58,10 +59,10 @@ async def stream_command_via_spawn(
         return await asyncio.wait_for(awaitable, timeout=max(deadline - loop.time(), 0))
 
     async with handle:
-        lines = _iter_lines(handle.output())
+        chunks = decode_chunks(handle.output())
         try:
-            while (line := await before_deadline(anext(lines, None))) is not None:
-                yield OutputEvent(process_id=process_id, data=line, stream="combined")
+            while (chunk := await before_deadline(anext(chunks, None))) is not None:
+                yield OutputEvent(process_id=process_id, data=chunk, stream="combined")
             exit_code = await before_deadline(handle.wait())
         except TimeoutError:
             await handle.kill(grace=1.0)
@@ -76,7 +77,7 @@ async def stream_command_via_spawn(
             yield ProcessErrorEvent.failed(e, process_id=process_id)
             return
         finally:
-            await lines.aclose()
+            await chunks.aclose()
     if exit_code == 0:
         yield ProcessCompletedEvent(process_id=process_id, exit_code=exit_code)
     else:
@@ -88,24 +89,16 @@ async def stream_command_via_spawn(
         )
 
 
-async def _iter_lines(chunks: AsyncIterator[bytes]) -> AsyncGenerator[str]:
-    """Split a byte stream into decoded lines (without line terminators)."""
+async def decode_chunks(chunks: AsyncIterator[bytes]) -> AsyncGenerator[str]:
+    """Decode a byte stream into text chunks, one per input chunk, keeping line breaks.
+
+    UTF-8 is decoded incrementally: the bytes of a character split across two input
+    chunks are held back until it is complete; invalid bytes become U+FFFD. Empty
+    results are skipped, so no chunk is empty.
+    """
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-    # Parts of the current line; only new text is searched, so a long line is linear.
-    pending: list[str] = []
     async for chunk in chunks:
-        text = decoder.decode(chunk)
-        if "\n" not in text:
-            if text:
-                pending.append(text)
-            continue
-        first, *rest = text.split("\n")
-        pending.append(first)
-        yield "".join(pending).rstrip("\r")
-        *complete, last = rest
-        for line in complete:
-            yield line.rstrip("\r")
-        pending = [last] if last else []
-    tail = "".join(pending) + decoder.decode(b"", final=True)
-    if tail:
-        yield tail.rstrip("\r")
+        if text := decoder.decode(chunk):
+            yield text
+    if tail := decoder.decode(b"", final=True):
+        yield tail

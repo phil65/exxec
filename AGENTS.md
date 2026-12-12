@@ -35,7 +35,9 @@ the filesystem through fsspec. `exxec_config` provides pydantic configs that bui
   a screen emulator (`screen.py`, `GhosttyScreen` via optional `pyghostty`); `keys.py` encodes keys.
 - `src/exxec/spawn_stream.py`: `stream_command_via_spawn()` turns `spawn()` into event streams.
   `src/exxec/output_broadcast.py`: fan-out of one byte stream to many subscribers.
-- `src/exxec/events.py` (`ExecutionEvent` union: started/output/completed/error),
+- `src/exxec/events.py` (`ExecutionEvent` union: started/output/completed/error; `OutputEvent`
+  documents the output contract: raw text chunks, line breaks kept, arbitrary boundaries,
+  incremental UTF-8 decoding; checked for every provider in `tests/test_output_contract.py`),
   `src/exxec/models.py` (`ExecutionResult`, `ServerInfo`, `Language`),
   `src/exxec/parse_output.py` (wraps code in a runner script and parses its result),
   `src/exxec/command_line.py` (shell quoting for local/remote/spawn command lines),

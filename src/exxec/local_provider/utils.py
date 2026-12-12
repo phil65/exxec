@@ -2,17 +2,13 @@
 
 import asyncio
 import contextlib
-import inspect
 import io
 import shutil
-import sys
 import threading
 from typing import TYPE_CHECKING, TextIO
 
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
-
     from exxec.models import Language
 
 
@@ -29,13 +25,15 @@ PYTHON_EXECUTABLES = [
 class StreamCapture(io.StringIO):
     """Capture and forward output to a queue.
 
-    Writes from other threads (sync code run via `asyncio.to_thread`) are handed to
-    the event loop the capture was created on: asyncio queues are not thread-safe.
-    The redirect this is used with (`contextlib.redirect_stdout`) is process-global,
-    so output of other tasks and threads during a run is captured too.
+    Every non-empty write is forwarded as it is (one chunk, line breaks kept: the
+    `OutputEvent` contract). Writes from other threads (sync code run via
+    `asyncio.to_thread`) are handed to the event loop the capture was created on:
+    asyncio queues are not thread-safe. The redirect this is used with
+    (`contextlib.redirect_stdout`) is process-global, so output of other tasks and
+    threads during a run is captured too.
     """
 
-    def __init__(self, original_stream: TextIO, queue: asyncio.Queue[str]) -> None:
+    def __init__(self, original_stream: TextIO, queue: asyncio.Queue[str | None]) -> None:
         super().__init__()
         self.original_stream = original_stream
         self.queue = queue
@@ -45,96 +43,26 @@ class StreamCapture(io.StringIO):
             self._loop = None
         self._loop_thread = threading.get_ident()
 
-    def _put(self, line: str) -> None:
+    def _put(self, chunk: str) -> None:
         with contextlib.suppress(asyncio.QueueFull):
-            self.queue.put_nowait(line)
+            self.queue.put_nowait(chunk)
 
     def write[S: (str, bytes)](self, s: S) -> int:
         """Capture and forward output to a queue."""
-        text = s if isinstance(s, str) else s.decode()
+        text = s if isinstance(s, str) else s.decode(errors="replace")
         result = self.original_stream.write(text)
-        if text:
-            lines = text.splitlines(keepends=True)
-            for line in lines:
-                if not line.strip():
-                    continue
-                if self._loop is None or threading.get_ident() == self._loop_thread:
-                    self._put(line.rstrip("\n\r"))
-                else:
-                    with contextlib.suppress(RuntimeError):  # loop already closed
-                        self._loop.call_soon_threadsafe(self._put, line.rstrip("\n\r"))
+        if not text:
+            return result
+        if self._loop is None or threading.get_ident() == self._loop_thread:
+            self._put(text)
+        else:
+            with contextlib.suppress(RuntimeError):  # loop already closed
+                self._loop.call_soon_threadsafe(self._put, text)
         return result
 
     def flush(self) -> None:
         """Flush the stream."""
         return self.original_stream.flush()
-
-
-async def execute_stream_local(code: str, timeout: float) -> AsyncIterator[str]:
-    """Execute code in same process and stream output line by line."""
-    try:
-        output_queue: asyncio.Queue[str] = asyncio.Queue()
-        stdout_capture = StreamCapture(sys.stdout, output_queue)
-        stderr_capture = StreamCapture(sys.stderr, output_queue)
-        execution_done = False
-
-        async def execute_code() -> None:
-            nonlocal execution_done
-            try:
-                namespace = {"__builtins__": __builtins__}
-
-                with (
-                    contextlib.redirect_stdout(stdout_capture),
-                    contextlib.redirect_stderr(stderr_capture),
-                ):
-                    exec(code, namespace)
-
-                    if "main" in namespace and callable(namespace["main"]):
-                        main_func = namespace["main"]
-                        if inspect.iscoroutinefunction(main_func):
-                            result = await asyncio.wait_for(main_func(), timeout=timeout)
-                        else:
-                            result = await asyncio.wait_for(
-                                asyncio.to_thread(main_func), timeout=timeout
-                            )
-
-                        if result is not None:
-                            print(f"Result: {result}")
-                    else:
-                        result = namespace.get("_result")
-                        if result is not None:
-                            print(f"Result: {result}")
-
-            except Exception as e:  # noqa: BLE001
-                print(f"ERROR: {e}", file=sys.stderr)
-            finally:
-                execution_done = True
-                with contextlib.suppress(asyncio.QueueFull):
-                    output_queue.put_nowait("__EXECUTION_COMPLETE__")
-
-        execute_task = asyncio.create_task(execute_code())
-
-        while True:
-            try:
-                line = await asyncio.wait_for(output_queue.get(), timeout=0.1)
-                if line == "__EXECUTION_COMPLETE__":
-                    break
-                yield line
-            except TimeoutError:
-                if execution_done and output_queue.empty():
-                    break
-                continue
-            except Exception as e:  # noqa: BLE001
-                yield f"ERROR: {e}"
-                break
-
-        try:
-            await execute_task
-        except Exception as e:  # noqa: BLE001
-            yield f"ERROR: {e}"
-
-    except Exception as e:  # noqa: BLE001
-        yield f"ERROR: {e}"
 
 
 def find_executable(language: Language) -> str:

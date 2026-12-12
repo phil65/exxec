@@ -23,8 +23,12 @@ class FakeReader:
     def __init__(self, data: bytes) -> None:
         self._lines = data.splitlines(keepends=True)
 
-    async def readline(self) -> bytes:
-        return self._lines.pop(0) if self._lines else b""
+    async def receive(self, max_bytes: int = 65536) -> bytes:
+        import anyio
+
+        if not self._lines:
+            raise anyio.EndOfStream
+        return self._lines.pop(0)
 
 
 class FakeCommand:
@@ -74,5 +78,5 @@ async def test_execute_command_failure_exit_code():
 async def test_stream_command_non_utf8_output():
     env = make_env(FakeSandbox(b"ok\xff\nmore\n"))
     events = [e async for e in env.stream_command("cat file")]
-    assert [e.data for e in events if isinstance(e, OutputEvent)] == ["ok�", "more"]
+    assert [e.data for e in events if isinstance(e, OutputEvent)] == ["ok�\n", "more\n"]
     assert isinstance(events[-1], ProcessCompletedEvent)

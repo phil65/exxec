@@ -224,7 +224,7 @@ async def test_execute_command_failure(env: DaytonaExecutionEnvironment, sandbox
     assert sandbox.process.run_calls[0][1]["execution_timeout"] is None
 
 
-async def test_stream_command_lines_channels_and_resume(
+async def test_stream_command_chunks_channels_and_resume(
     env: DaytonaExecutionEnvironment, sandbox: FakeSandbox
 ) -> None:
     end = WaitResult(reason="exited", exit_code=0)
@@ -234,6 +234,7 @@ async def test_stream_command_lines_channels_and_resume(
             [
                 _frame("o\n", cursor="c2"),
                 _frame("oops\n", "stderr", "c3"),
+                _frame("", cursor="c3b"),
                 _frame("tail", "pty"),
                 StreamLogStateEvent(result=end, cursor="c4"),
                 StreamLogEofEvent(cursor="c5"),
@@ -245,7 +246,14 @@ async def test_stream_command_lines_channels_and_resume(
     assert isinstance(events[0], ProcessStartedEvent)
     assert events[0].process_id == "proc-42"
     outputs = [(e.stream, e.data) for e in events if isinstance(e, OutputEvent)]
-    assert outputs == [("stdout", "one"), ("stdout", "two"), ("stderr", "oops"), ("stdout", "tail")]
+    # Frames as they are (line breaks kept, a line split across frames stays split),
+    # empty frames skipped
+    assert outputs == [
+        ("stdout", "one\ntw"),
+        ("stdout", "o\n"),
+        ("stderr", "oops\n"),
+        ("stdout", "tail"),
+    ]
     assert isinstance(events[-1], ProcessCompletedEvent)
     handle = sandbox.process.handle
     assert handle.cursors == [None, "c1"]

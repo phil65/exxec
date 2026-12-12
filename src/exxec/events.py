@@ -22,7 +22,25 @@ class ProcessStartedEvent(BaseExecutionEvent):
 
 
 class OutputEvent(BaseExecutionEvent):
-    """Output data from process."""
+    r"""A chunk of process output, exactly as the process produced it.
+
+    The output contract, the same for every environment:
+
+    - `data` is a raw chunk, not a line: line breaks (`\n`, `\r\n`, `\r`) are kept as
+      produced, and chunk boundaries are arbitrary. A chunk may hold part of a line,
+      several lines, or end in the middle of one. Joining the `data` of all output
+      events of one `stream` gives the complete output of that stream.
+    - `data` is text: output bytes are decoded as UTF-8 with an incremental decoder, so
+      a character split across two reads is never broken (its bytes wait for the next
+      chunk); invalid bytes become U+FFFD.
+    - Chunks are never empty.
+
+    Consumers that want lines split the joined text themselves (e.g. with
+    `str.splitlines()`, or by buffering up to the last `\n` while streaming).
+    How fine the chunks are depends on the backend: local processes and spawn-based
+    streams deliver what each read returns, while some cloud SDKs only hand over
+    whole lines or the complete output at the end.
+    """
 
     event_type: Literal["output"] = "output"
     data: str

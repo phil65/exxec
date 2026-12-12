@@ -331,6 +331,9 @@ class ExecutionEnvironment(ABC):
     def stream_code(self, code: str) -> AsyncIterator[ExecutionEvent]:
         """Execute code and stream events (required).
 
+        Output comes as `OutputEvent`s holding raw chunks: line breaks kept, chunk
+        boundaries arbitrary (see `OutputEvent` for the full contract).
+
         Args:
             code: Code to execute
 
@@ -348,6 +351,9 @@ class ExecutionEnvironment(ABC):
     ) -> AsyncIterator[ExecutionEvent]:
         """Execute a terminal command and stream events (required).
 
+        Output comes as `OutputEvent`s holding raw chunks: line breaks kept, chunk
+        boundaries arbitrary (see `OutputEvent` for the full contract).
+
         Args:
             command: Terminal command to execute
             timeout: Command timeout in seconds. If None, uses default_command_timeout.
@@ -359,7 +365,7 @@ class ExecutionEnvironment(ABC):
         ...
 
     async def execute_stream(self, code: str) -> AsyncIterator[str]:
-        """Execute code and stream output line by line.
+        """Execute code and stream its output as it is produced.
 
         Default implementation delegates to stream_code() and filters OutputEvents.
 
@@ -367,7 +373,8 @@ class ExecutionEnvironment(ABC):
             code: Code to execute
 
         Yields:
-            Lines of output as they are produced
+            Raw output chunks (line breaks kept, chunk boundaries arbitrary; see
+            `OutputEvent`)
         """
         from exxec.events import OutputEvent
 
@@ -400,7 +407,7 @@ class ExecutionEnvironment(ABC):
         *,
         timeout: float | None = None,
     ) -> AsyncIterator[str]:
-        """Execute a terminal command and stream output line by line.
+        """Execute a terminal command and stream its output as it is produced.
 
         Default implementation delegates to stream_command() and filters OutputEvents.
 
@@ -410,7 +417,8 @@ class ExecutionEnvironment(ABC):
                 If both are None, command runs without timeout.
 
         Yields:
-            Lines of output as they are produced
+            Raw output chunks (line breaks kept, chunk boundaries arbitrary; see
+            `OutputEvent`)
         """
         from exxec.events import OutputEvent
 
@@ -451,7 +459,7 @@ class ExecutionEnvironment(ABC):
             **kwargs: Additional keyword arguments for the execution environment
 
         Yields:
-            Lines of output as they are produced
+            Raw output chunks (see `execute_stream()`)
 
         Raises:
             ScriptError: If the script metadata is invalid or malformed
@@ -460,5 +468,5 @@ class ExecutionEnvironment(ABC):
 
         metadata = parse_script_metadata(script_content)
         async with cls(dependencies=metadata.dependencies, **kwargs) as env:
-            async for line in env.execute_stream(script_content):
-                yield line
+            async for chunk in env.execute_stream(script_content):
+                yield chunk

@@ -340,13 +340,9 @@ class SpritesExecutionEnvironment(ExecutionEnvironment):
             stderr = result.stderr.decode("utf-8", errors="replace") if result.stderr else ""
 
             if stdout:
-                for line in stdout.splitlines():
-                    if line:
-                        yield OutputEvent(process_id=process_id, data=line, stream="stdout")
+                yield OutputEvent(process_id=process_id, data=stdout, stream="stdout")
             if stderr:
-                for line in stderr.splitlines():
-                    if line:
-                        yield OutputEvent(process_id=process_id, data=line, stream="stderr")
+                yield OutputEvent(process_id=process_id, data=stderr, stream="stderr")
 
             if result.returncode != 0:
                 yield ProcessErrorEvent(
@@ -383,13 +379,9 @@ class SpritesExecutionEnvironment(ExecutionEnvironment):
             stderr = result.stderr.decode("utf-8", errors="replace") if result.stderr else ""
 
             if stdout:
-                for line in stdout.splitlines():
-                    if line:
-                        yield OutputEvent(process_id=process_id, data=line, stream="stdout")
+                yield OutputEvent(process_id=process_id, data=stdout, stream="stdout")
             if stderr:
-                for line in stderr.splitlines():
-                    if line:
-                        yield OutputEvent(process_id=process_id, data=line, stream="stderr")
+                yield OutputEvent(process_id=process_id, data=stderr, stream="stderr")
 
             if result.returncode == 0:
                 yield ProcessCompletedEvent(

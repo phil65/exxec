@@ -95,7 +95,7 @@ async def test_streaming_does_not_block_event_loop(beam_env: BeamExecutionEnviro
         events = [event async for event in beam_env.stream_command("sleep 2; echo done")]
     finally:
         task.cancel()
-    assert any(getattr(event, "data", None) == "done" for event in events)
+    assert "done\n" in "".join(getattr(event, "data", "") for event in events)
     # The loop kept running while Beam was polled (previously it blocked for ~2s).
     assert ticks >= 20  # noqa: PLR2004
 

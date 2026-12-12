@@ -273,7 +273,7 @@ class StreamingProcessManager(BaseProcessManager):
             async for event in self.env.stream_command(command_line):
                 match event:
                     case OutputEvent(data=data):
-                        terminal.add_output(f"{data}\n")
+                        terminal.add_output(data)  # raw chunks, line breaks included
                     case ProcessCompletedEvent(exit_code=exit_code):
                         terminal.set_exit_code(exit_code)
                     case ProcessErrorEvent(exit_code=int() as exit_code, error_type="CommandError"):

@@ -74,14 +74,14 @@ async def test_execute_command_non_utf8(docker_env: DockerExecutionEnvironment):
 
 async def test_stream_command_exit_code(docker_env: DockerExecutionEnvironment):
     events = [e async for e in docker_env.stream_command("echo out; exit 3")]
-    assert [e.data for e in events if isinstance(e, OutputEvent)] == ["out"]
+    assert "".join(e.data for e in events if isinstance(e, OutputEvent)) == "out\n"
     assert isinstance(events[-1], ProcessErrorEvent)
     assert events[-1].exit_code == 3  # noqa: PLR2004
 
 
 async def test_stream_command_builtins(docker_env: DockerExecutionEnvironment):
     events = [e async for e in docker_env.stream_command("cd /tmp && pwd")]
-    assert [e.data for e in events if isinstance(e, OutputEvent)] == ["/tmp"]
+    assert "".join(e.data for e in events if isinstance(e, OutputEvent)) == "/tmp\n"
     assert isinstance(events[-1], ProcessCompletedEvent)
 
 
@@ -124,7 +124,7 @@ async def test_execute_timeout(docker_env: DockerExecutionEnvironment):
 
 async def test_stream_code_exit_code(docker_env: DockerExecutionEnvironment):
     events = [e async for e in docker_env.stream_code("print('hi')\nraise SystemExit(4)")]
-    assert any(isinstance(e, OutputEvent) and e.data == "hi" for e in events)
+    assert "hi\n" in "".join(e.data for e in events if isinstance(e, OutputEvent))
     assert isinstance(events[-1], ProcessErrorEvent)
     assert events[-1].exit_code == 4  # noqa: PLR2004
 

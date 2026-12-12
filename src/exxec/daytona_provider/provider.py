@@ -401,7 +401,7 @@ class DaytonaExecutionEnvironment(ExecutionEnvironment):
         *,
         timeout: float | None = None,
     ) -> AsyncIterator[ExecutionEvent]:
-        """Run a command and stream its output line by line from the process log.
+        """Run a command and stream its output from the process log, chunk by chunk.
 
         The time limit is enforced by the sandbox (it kills the process tree); closing
         the stream early kills the process.
@@ -423,8 +423,8 @@ class DaytonaExecutionEnvironment(ExecutionEnvironment):
         yield ProcessStartedEvent(process_id=process_id, command=command)
         finished = False
         try:
-            async for channel, line in _stream_lines(handle):
-                yield OutputEvent(process_id=process_id, data=line, stream=channel)
+            async for channel, chunk in _stream_chunks(handle):
+                yield OutputEvent(process_id=process_id, data=chunk, stream=channel)
             end = await handle.wait()
             finished = True
         except Exception as e:  # noqa: BLE001
@@ -452,15 +452,15 @@ class DaytonaExecutionEnvironment(ExecutionEnvironment):
             )
 
 
-async def _stream_lines(
+async def _stream_chunks(
     handle: AsyncProcessHandle,
 ) -> AsyncIterator[tuple[Literal["stdout", "stderr"], str]]:
-    """Follow a process log and yield `(channel, line)` per complete line.
+    """Follow a process log and yield `(channel, data)` per non-empty log frame.
 
-    A stream cut short is resumed from its last cursor (up to `STREAM_RESUME_ATTEMPTS`
-    times). PTY output counts as stdout.
+    Frames are passed on as they are (raw chunks, line breaks kept). A stream cut
+    short is resumed from its last cursor (up to `STREAM_RESUME_ATTEMPTS` times).
+    PTY output counts as stdout.
     """
-    pending: dict[Literal["stdout", "stderr"], str] = {"stdout": "", "stderr": ""}
     cursor: str | None = None
     attempts = 0
     while True:
@@ -472,18 +472,13 @@ async def _stream_lines(
                 channel: Literal["stdout", "stderr"] = (
                     "stderr" if event.frame.channel == "stderr" else "stdout"
                 )
-                text = pending[channel] + event.frame.data
-                *lines, pending[channel] = text.split("\n")
-                for line in lines:
-                    yield channel, line.rstrip("\r")
+                if event.frame.data:
+                    yield channel, event.frame.data
             break
         except ConnectionError:
             attempts += 1
             if attempts > STREAM_RESUME_ATTEMPTS:
                 raise
-    for channel, rest in pending.items():
-        if rest:
-            yield channel, rest.rstrip("\r")
 
 
 def _failure_type(response: ProcessResult) -> str:

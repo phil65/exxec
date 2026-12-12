@@ -45,7 +45,7 @@ async def test_stream_code_goes_through_wrap_argv():
     code = "import os\nprint('marker', os.environ.get('SANDBOXED'))"
     async with MarkingEnvironment(isolated=True) as env:
         events = [e async for e in env.stream_code(code)]
-    assert any(getattr(e, "data", "") == "marker 1" for e in events), events
+    assert "marker 1\n" in "".join(getattr(e, "data", "") for e in events), events
 
 
 def _srt_works() -> bool:

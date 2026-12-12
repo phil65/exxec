@@ -1,6 +1,7 @@
 """Local execution environment that runs code locally."""
 
 import asyncio
+import codecs
 import contextlib
 import inspect
 import os
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 NEW_SESSION = sys.platform != "win32"
 """Start subprocesses in their own session, so a timeout can kill the whole group."""
+_READ_CHUNK_SIZE = 65536
 
 PYTHON_EXECUTABLES = [
     "python3",
@@ -588,13 +590,14 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
             def left() -> float | None:
                 return None if deadline is None else max(0.0, deadline - loop.time())
 
+            decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
             try:
                 while process.stdout:
-                    line = await asyncio.wait_for(process.stdout.readline(), left())
-                    if not line:
+                    raw = await asyncio.wait_for(process.stdout.read(_READ_CHUNK_SIZE), left())
+                    if data := decoder.decode(raw, final=not raw):
+                        yield OutputEvent(process_id=process_id, data=data, stream="combined")
+                    if not raw:
                         break
-                    data = _decode(line).rstrip("\n\r")
-                    yield OutputEvent(process_id=process_id, data=data, stream="combined")
                 exit_code = await asyncio.wait_for(process.wait(), left())
             except TimeoutError:
                 await _kill_process_group(process)
@@ -624,7 +627,7 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
     async def _stream_code_local(self, code: str, process_id: str) -> AsyncIterator[ExecutionEvent]:
         """Execute code locally and stream events."""
         try:
-            output_queue: asyncio.Queue[str] = asyncio.Queue()
+            output_queue: asyncio.Queue[str | None] = asyncio.Queue()
             stdout_capture = StreamCapture(sys.stdout, output_queue)
             stderr_capture = StreamCapture(sys.stderr, output_queue)
             execution_done = False
@@ -670,22 +673,17 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
                 finally:
                     execution_done = True
                     with contextlib.suppress(asyncio.QueueFull):
-                        output_queue.put_nowait("__EXECUTION_COMPLETE__")
+                        output_queue.put_nowait(None)  # end of output
 
             execute_task = asyncio.create_task(execute_code())
 
             try:
                 while True:
                     try:
-                        line = await asyncio.wait_for(output_queue.get(), timeout=0.1)
-                        if line == "__EXECUTION_COMPLETE__":
+                        chunk = await asyncio.wait_for(output_queue.get(), timeout=0.1)
+                        if chunk is None:
                             break
-                        if line and line.strip():
-                            yield OutputEvent(
-                                process_id=process_id,
-                                data=line.rstrip("\n\r"),
-                                stream="combined",
-                            )
+                        yield OutputEvent(process_id=process_id, data=chunk, stream="combined")
                     except TimeoutError:
                         if execution_done and output_queue.empty():
                             break
@@ -710,7 +708,7 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
         *,
         timeout: float | None = None,
     ) -> AsyncIterator[ExecutionEvent]:
-        """Execute a shell command and stream its output line by line.
+        """Execute a shell command and stream its output as it is produced.
 
         The command runs via `spawn()`, i.e. wrapped by `wrap_command()`, in the
         environment's cwd and in its own process group. Closing or cancelling the
@@ -722,7 +720,7 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
                 no limit if both are None). On expiry the process group is killed.
 
         Yields:
-            Started, output (one per line) and completed/error events
+            Started, output (raw chunks, see `OutputEvent`) and completed/error events
         """
         from exxec.spawn_stream import stream_command_via_spawn
 
@@ -743,7 +741,7 @@ if __name__ == "__main__":
 
     async def main() -> None:
         """Example."""
-        async for line in provider.execute_command_stream("ls -l"):
-            print(line)
+        async for chunk in provider.execute_command_stream("ls -l"):
+            print(chunk, end="")
 
     asyncio.run(main())

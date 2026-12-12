@@ -245,13 +245,13 @@ class BeamExecutionEnvironment(ExecutionEnvironment):
             # The SDK's log iterator and wait() block: run them in a worker thread.
             logs = iter(process.logs)
 
-            def next_line() -> str | None:
+            def next_chunk() -> str | None:
                 return next(logs, None)
 
-            while (line := await asyncio.to_thread(next_line)) is not None:
-                yield OutputEvent(
-                    process_id=process_id, data=line.rstrip("\n\r"), stream="combined"
-                )
+            # The SDK yields lines with their "\n": passed on as they are
+            while (chunk := await asyncio.to_thread(next_chunk)) is not None:
+                if chunk:
+                    yield OutputEvent(process_id=process_id, data=chunk, stream="combined")
 
             # `exit_code` stays -1 until wait() has seen the process finish
             exit_code = await asyncio.to_thread(process.wait)
@@ -303,7 +303,7 @@ class BeamExecutionEnvironment(ExecutionEnvironment):
         *,
         timeout: float | None = None,
     ) -> AsyncIterator[ExecutionEvent]:
-        """Execute a shell command and stream its output line by line.
+        """Execute a shell command and stream its output as it is produced.
 
         Runs via `spawn()`, so the synchronous Beam SDK no longer blocks the event loop.
         """

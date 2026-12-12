@@ -346,11 +346,11 @@ class ModalExecutionEnvironment(ExecutionEnvironment):
             exec_cmd = _get_execution_command(self.language, script_path)
             process = await sandbox.exec.aio(*exec_cmd, timeout=self.timeout, env=self._exec_env())
 
-            async for line in process.stdout:
-                yield OutputEvent(process_id=process_id, data=line.rstrip("\n\r"), stream="stdout")
+            async for chunk in process.stdout:  # text mode: incrementally decoded chunks
+                yield OutputEvent(process_id=process_id, data=chunk, stream="stdout")
 
-            async for line in process.stderr:
-                yield OutputEvent(process_id=process_id, data=line.rstrip("\n\r"), stream="stderr")
+            async for chunk in process.stderr:
+                yield OutputEvent(process_id=process_id, data=chunk, stream="stderr")
 
             exit_code = await process.wait.aio()
             if exit_code == 0:
@@ -383,10 +383,10 @@ class ModalExecutionEnvironment(ExecutionEnvironment):
             if effective_timeout is not None:
                 exec_kwargs["timeout"] = int(effective_timeout)
             process = await sandbox.exec.aio(cmd, *args, **exec_kwargs)
-            async for line in process.stdout:
-                yield OutputEvent(process_id=process_id, data=line.rstrip("\n\r"), stream="stdout")
-            async for line in process.stderr:
-                yield OutputEvent(process_id=process_id, data=line.rstrip("\n\r"), stream="stderr")
+            async for chunk in process.stdout:  # text mode: incrementally decoded chunks
+                yield OutputEvent(process_id=process_id, data=chunk, stream="stdout")
+            async for chunk in process.stderr:
+                yield OutputEvent(process_id=process_id, data=chunk, stream="stderr")
 
             exit_code = await process.wait.aio()
             if exit_code == 0:

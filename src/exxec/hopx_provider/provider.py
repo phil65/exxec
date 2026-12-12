@@ -273,13 +273,9 @@ class HopxExecutionEnvironment(ExecutionEnvironment):
                 working_dir=self.cwd or "/workspace",
             )
             if result.stdout:
-                for line in result.stdout.splitlines():
-                    if line:
-                        yield OutputEvent(process_id=process_id, data=line, stream="stdout")
+                yield OutputEvent(process_id=process_id, data=result.stdout, stream="stdout")
             if result.stderr:
-                for line in result.stderr.splitlines():
-                    if line:
-                        yield OutputEvent(process_id=process_id, data=line, stream="stderr")
+                yield OutputEvent(process_id=process_id, data=result.stderr, stream="stderr")
 
             if result.exit_code != 0:
                 yield ProcessErrorEvent(
@@ -316,13 +312,9 @@ class HopxExecutionEnvironment(ExecutionEnvironment):
             result = await sandbox.commands.run(command, **run_kwargs)
 
             if result.stdout:
-                for line in result.stdout.splitlines():
-                    if line:
-                        yield OutputEvent(process_id=process_id, data=line, stream="stdout")
+                yield OutputEvent(process_id=process_id, data=result.stdout, stream="stdout")
             if result.stderr:
-                for line in result.stderr.splitlines():
-                    if line:
-                        yield OutputEvent(process_id=process_id, data=line, stream="stderr")
+                yield OutputEvent(process_id=process_id, data=result.stderr, stream="stderr")
 
             if result.exit_code == 0:
                 yield ProcessCompletedEvent(process_id=process_id, exit_code=result.exit_code)

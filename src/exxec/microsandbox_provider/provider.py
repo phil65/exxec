@@ -322,7 +322,7 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
         *,
         timeout: float | None = None,
     ) -> AsyncIterator[ExecutionEvent]:
-        """Execute a shell command and stream its output line by line, in real time."""
+        """Execute a shell command and stream its output in real time (raw chunks)."""
         from exxec.spawn_stream import stream_command_via_spawn
 
         async for event in stream_command_via_spawn(
