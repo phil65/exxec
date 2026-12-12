@@ -14,7 +14,7 @@ from exxec.base import ExecutionEnvironment
 from exxec.events import ProcessErrorEvent, ProcessStartedEvent
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
-from exxec.parse_output import hides_result_line, parse_output, wrap_code
+from exxec.parse_output import hides_result_line, parse_output, strip_result_line, wrap_code
 
 
 if TYPE_CHECKING:
@@ -285,6 +285,7 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
             self._remove_script(script)
         duration = time.time() - start_time
         execution_result, error_info = parse_output(output)
+        output = strip_result_line(output)
         if exit_code == 0 and error_info is None:
             return ExecutionResult(
                 result=execution_result,

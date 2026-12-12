@@ -15,6 +15,7 @@ from exxec.parse_output import (
     hides_result_line,
     parse_command,
     parse_output,
+    strip_result_line,
     wrap_code,
 )
 
@@ -278,6 +279,7 @@ class ModalExecutionEnvironment(ExecutionEnvironment):
             stdout = await process.stdout.read.aio() if process.stdout else ""
             stderr = await process.stderr.read.aio() if process.stderr else ""
             execution_result, error_info = parse_output(stdout)
+            stdout = strip_result_line(stdout)
             if process.returncode == 0 and error_info is None:
                 return ExecutionResult(
                     result=execution_result,

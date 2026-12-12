@@ -24,7 +24,7 @@ from exxec.events import (
     ProcessErrorEvent,
     ProcessStartedEvent,
 )
-from exxec.parse_output import ResultLineFilter, without_result_line
+from exxec.parse_output import ResultLineFilter, strip_result_line, without_result_line
 from exxec.spawn_stream import decode_chunks
 
 
@@ -620,3 +620,19 @@ async def test_local_stream_code_hides_the_result_line():
     assert error.error.startswith("Traceback")
     assert "ValueError: boom" in error.error
     assert error.exit_code == 0
+
+
+async def test_local_execute_stdout_has_no_result_line():
+    nl = os.linesep
+    async with LocalExecutionEnvironment(isolated=True) as env:
+        result = await env.execute("print('one')\nprint('two', end='')\n_result = 42")
+        assert (result.success, result.result, result.stdout) == (True, RESULT, f"one{nl}two")
+        result = await env.execute("def main():\n    print('x')\n    raise ValueError('boom')")
+    assert (result.success, result.error_type, result.stdout) == (False, "ValueError", f"x{nl}")
+
+
+def test_strip_result_line():
+    assert strip_result_line(f"hi\n\n{OK_LINE}\n") == "hi\n"
+    assert strip_result_line(f"hi\r\n\r\n{OK_LINE}\r\n") == "hi\r\n"
+    assert strip_result_line("no result line\n") == "no result line\n"
+    assert strip_result_line("") == ""

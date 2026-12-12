@@ -12,7 +12,12 @@ from exxec.base import ExecutionEnvironment
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
-from exxec.parse_output import get_script_path, hides_result_line, parse_output, wrap_python_code
+from exxec.parse_output import (
+    get_script_path,
+    parse_output,
+    strip_result_line,
+    wrap_python_code,
+)
 
 
 if TYPE_CHECKING:
@@ -303,12 +308,13 @@ class DaytonaExecutionEnvironment(ExecutionEnvironment):
             )
             if response.exit_code == 0:
                 result, error_info = parse_output(response.stdout)
+                stdout = strip_result_line(response.stdout)
                 if error_info is None:
                     return ExecutionResult(
                         result=result,
                         duration=time.time() - start_time,
                         success=True,
-                        stdout=response.stdout,
+                        stdout=stdout,
                         stderr=response.stderr,
                         exit_code=0,
                     )
@@ -318,7 +324,7 @@ class DaytonaExecutionEnvironment(ExecutionEnvironment):
                     success=False,
                     error=error_info.get("error", "Unknown error"),
                     error_type=error_info.get("type", "ExecutionError"),
-                    stdout=response.stdout,
+                    stdout=stdout,
                     stderr=response.stderr,
                     exit_code=0,
                 )
@@ -369,7 +375,6 @@ class DaytonaExecutionEnvironment(ExecutionEnvironment):
         except Exception as e:  # noqa: BLE001
             return ExecutionResult.failed(e, start_time)
 
-    @hides_result_line
     async def stream_code(self, code: str) -> AsyncIterator[ExecutionEvent]:
         """Execute code and stream events in the Daytona sandbox."""
         process_id = f"daytona_{id(self.sandbox)}"

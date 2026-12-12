@@ -14,7 +14,13 @@ from exxec.events import (
 )
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
-from exxec.parse_output import hides_result_line, parse_command, parse_output, wrap_code
+from exxec.parse_output import (
+    hides_result_line,
+    parse_command,
+    parse_output,
+    strip_result_line,
+    wrap_code,
+)
 
 
 if TYPE_CHECKING:
@@ -158,6 +164,7 @@ class BeamExecutionEnvironment(ExecutionEnvironment):
             assert isinstance(response, SandboxProcessResponse)
             output = response.result
             result, error_info = parse_output(output)
+            output = strip_result_line(output)
             success = response.exit_code == 0 and error_info is None
 
             if success:

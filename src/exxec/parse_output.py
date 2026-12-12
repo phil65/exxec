@@ -135,6 +135,12 @@ class ResultLineFilter:
         return end - 1 if rest.endswith("\r") else end
 
 
+def strip_result_line(output: str) -> str:
+    """Return the complete output of wrapped code without the wrapper's result line."""
+    line_filter = ResultLineFilter()
+    return line_filter.feed(output) + line_filter.finish()
+
+
 async def without_result_line(
     events: AsyncIterator[ExecutionEvent],
 ) -> AsyncIterator[ExecutionEvent]:

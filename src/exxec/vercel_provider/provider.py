@@ -11,7 +11,13 @@ from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, 
 from exxec.exceptions import NotInitializedError
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
-from exxec.parse_output import get_script_path, hides_result_line, parse_output, wrap_code
+from exxec.parse_output import (
+    get_script_path,
+    hides_result_line,
+    parse_output,
+    strip_result_line,
+    wrap_code,
+)
 from exxec.spawn_stream import decode_chunks
 
 
@@ -231,6 +237,7 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
             stdout = (result.stdout or b"").decode(errors="replace")
             stderr = (result.stderr or b"").decode(errors="replace")
             execution_result, error_info = parse_output(stdout)
+            stdout = strip_result_line(stdout)
             if result.returncode == 0 and error_info is None:
                 return ExecutionResult(
                     result=execution_result,

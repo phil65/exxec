@@ -9,7 +9,13 @@ from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, 
 from exxec.exceptions import NotInitializedError
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
-from exxec.parse_output import get_script_path, hides_result_line, parse_output, wrap_code
+from exxec.parse_output import (
+    get_script_path,
+    hides_result_line,
+    parse_output,
+    strip_result_line,
+    wrap_code,
+)
 
 
 if TYPE_CHECKING:
@@ -247,13 +253,14 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
                 timeout=_limit(self.default_command_timeout),
             )
             execution_result, error_info = parse_output(result.stdout)
+            stdout = strip_result_line(result.stdout)
             if result.exit_code == 0 and error_info is None:
                 return ExecutionResult(
                     result=execution_result,
                     duration=time.time() - start_time,
                     success=True,
                     exit_code=result.exit_code,
-                    stdout=result.stdout,
+                    stdout=stdout,
                     stderr=result.stderr,
                 )
 
@@ -264,7 +271,7 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
                 exit_code=result.exit_code,
                 error=(error_info or {}).get("error", "Command execution failed"),
                 error_type=(error_info or {}).get("type", "ExecutionError"),
-                stdout=result.stdout,
+                stdout=stdout,
                 stderr=result.stderr,
             )
 
