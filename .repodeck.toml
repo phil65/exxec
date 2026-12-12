@@ -1,0 +1,79 @@
+#:schema https://raw.githubusercontent.com/phil65/repodeck/main/schema/repodeck.schema.json
+schema_version = 1
+
+[[watch]]
+name = "Beam SDK"
+type = "pypi"
+package = "beam-client"
+pin = "0.2.245"
+url = "https://docs.beam.cloud/v2/sandbox/overview"
+code = ["src/exxec/beam_provider/"]
+
+[[watch]]
+name = "Daytona SDK"
+type = "pypi"
+package = "daytona"
+pin = "2.11.0"
+url = "https://www.daytona.io/docs/"
+code = ["src/exxec/daytona_provider/"]
+
+[[watch]]
+name = "E2B SDK"
+type = "pypi"
+package = "e2b"
+pin = "2.67.0"
+url = "https://e2b.dev/docs"
+code = ["src/exxec/e2b_provider/"]
+
+[[watch]]
+name = "HopX SDK"
+type = "pypi"
+package = "hopx-ai"
+pin = "0.5.0"
+url = "https://docs.hopx.ai/"
+code = ["src/exxec/hopx_provider/"]
+
+[[watch]]
+name = "microsandbox SDK"
+type = "pypi"
+package = "microsandbox"
+pin = "0.8.0"
+url = "https://docs.microsandbox.dev/"
+code = ["src/exxec/microsandbox_provider/"]
+
+[[watch]]
+name = "Modal SDK"
+type = "pypi"
+package = "modal"
+pin = "1.7.0"
+url = "https://modal.com/docs/guide/sandbox"
+code = ["src/exxec/modal_provider/"]
+
+[[watch]]
+name = "Sprites SDK"
+type = "pypi"
+package = "sprites-py"
+pin = "0.8.0"
+url = "https://docs.sprites.dev/"
+code = ["src/exxec/sprites_provider/"]
+
+[[watch]]
+name = "Vercel Sandbox SDK"
+type = "pypi"
+package = "vercel"
+pin = "0.13.0"
+url = "https://vercel.com/docs/vercel-sandbox"
+code = ["src/exxec/vercel_provider/"]
+
+[[watch]]
+name = "Anthropic sandbox-runtime (srt)"
+type = "github-release"
+repo = "anthropic-experimental/sandbox-runtime"
+code = ["src/exxec/srt_provider/"]
+
+[[tasks]]
+id = "test"
+name = "Run exxec unit tests"
+kind = "verify"
+cmd = "uv run pytest -q"
+cadence = "14d"
