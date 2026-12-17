@@ -41,11 +41,12 @@ classifiers = [
 ]
 dependencies = [
   "anyenv>=4.0.0",
+  # Only add below (Copier)
+  "epregistry>=2.1.0",
   "fsspec>=2025.1.0",
   "packaging>=24.0",
   "pydantic",
   "schemez>=2.8.0",
-  # Only add below (Copier)
   "upathtools>=1.29.0",
 ]
 

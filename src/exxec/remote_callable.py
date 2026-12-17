@@ -1,7 +1,6 @@
 """Remote callable wrapper utilities."""
 
 import annotationlib
-import importlib.metadata
 import inspect
 import json
 import shlex
@@ -10,6 +9,7 @@ import textwrap
 from typing import TYPE_CHECKING, Any, ForwardRef, get_type_hints
 
 import anyenv
+import epregistry
 
 from exxec.docker_provider.provider import DockerExecutionEnvironment
 
@@ -87,23 +87,13 @@ def infer_package_dependencies(import_path: str) -> list[str]:
     if not import_path:
         return []
     root_module = import_path.split(".", maxsplit=1)[0]
-    packages = []
-    try:
-        # Try to find which package provides this module
-        pkg_to_modules = importlib.metadata.packages_distributions()
-        for pkg, modules in pkg_to_modules.items():
-            if root_module in modules:
-                packages.append(pkg)
-                break
-    except Exception:  # noqa: BLE001
-        pass
-
-    # If not found via metadata, use heuristic + mapping
-    if not packages:
-        package = MODULE_TO_PACKAGE.get(root_module, root_module)
-        packages.append(package)
-
-    return packages
+    if root_module in sys.stdlib_module_names:
+        return []
+    if dists := epregistry.package_to_distributions(root_module):
+        return list(dict.fromkeys(dists))
+    if dist := epregistry.package_to_distribution(root_module):
+        return [dist]
+    return [MODULE_TO_PACKAGE.get(root_module, root_module)]
 
 
 def create_remote_callable[R, **CallableP, **EnvP](
