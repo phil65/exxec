@@ -96,11 +96,20 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         )
 
     def _create_settings_file(self) -> Path:
-        """Create temporary srt settings file."""
+        """Create temporary srt settings file.
+
+        The file itself is in its own `denyWrite`: srt reads it again for every
+        command, and with the temp directory writable (`allow_write=[".", "/tmp"]`)
+        sandboxed code could otherwise rewrite it and run every later command with a
+        policy of its choosing.
+        """
         settings = self.sandbox_config.to_srt_settings()
         fd, path_str = tempfile.mkstemp(suffix=".json", prefix="srt-settings-")
         os.close(fd)
-        path = Path(path_str)
+        # Resolved: a symlink on the way (TMPDIR) could be swapped from inside the sandbox
+        path = Path(path_str).resolve()
+        filesystem = settings["filesystem"]
+        filesystem["denyWrite"] = [*filesystem["denyWrite"], str(path)]
         path.write_text(json.dumps(settings, indent=2))
         return path
 
@@ -111,8 +120,9 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
 
     def wrap_command(self, command: str) -> str:
         """Wrap command with srt sandbox."""
-        return shlex.join(["srt", "--settings", str(self._settings_file), command])
+        # `-c`: srt takes a positional argument as a program name, not as a shell line
+        return shlex.join(["srt", "--settings", str(self._settings_file), "-c", command])
 
     def wrap_argv(self, argv: list[str]) -> list[str]:
         """Wrap a program invocation with srt sandbox."""
-        return ["srt", "--settings", str(self._settings_file), shlex.join(argv)]
+        return ["srt", "--settings", str(self._settings_file), "-c", shlex.join(argv)]

@@ -51,7 +51,8 @@ async def test_stream_code_goes_through_wrap_argv():
 def _srt_works() -> bool:
     if not shutil.which("srt"):
         return False
-    env = SRTExecutionEnvironment(SandboxConfig())
+    # Without the Unix socket filter srt also runs where nested user namespaces are restricted
+    env = SRTExecutionEnvironment(SandboxConfig(allow_all_unix_sockets=True))
     try:
         out = subprocess.run(env.wrap_argv(["true"]), capture_output=True, timeout=20, check=False)
     except subprocess.TimeoutExpired:
@@ -63,12 +64,68 @@ def _srt_works() -> bool:
 async def test_srt_execute_honours_deny_read(tmp_path):
     secret = tmp_path / "secret.txt"
     secret.write_text("top secret")
-    config = SandboxConfig(deny_read=[str(tmp_path)])
+    config = SandboxConfig(deny_read=[str(tmp_path)], allow_all_unix_sockets=True)
     code = f"_result = open({str(secret)!r}).read()"
     async with SRTExecutionEnvironment(config) as env:
+        control = await env.execute("_result = 1 + 1")
         result = await env.execute(code)
+    assert control.result == 2, control.error  # noqa: PLR2004
     assert result.result != "top secret"
     assert not result.success
+
+
+def test_srt_gets_the_command_as_a_shell_line():
+    """Srt quotes positional arguments: a whole line there is one (missing) program."""
+    env = SRTExecutionEnvironment(SandboxConfig())
+    try:
+        prefix = ["srt", "--settings", str(env._settings_file), "-c"]
+        assert shlex.split(env.wrap_command("echo a && echo b")) == [*prefix, "echo a && echo b"]
+        assert env.wrap_argv(["echo", "a b"]) == [*prefix, "echo 'a b'"]
+    finally:
+        env._cleanup_settings_file()
+
+
+def test_srt_settings_file_is_write_protected_in_the_sandbox():
+    """Srt re-reads the settings for each command: sandboxed code must not rewrite them."""
+    import json
+
+    env = SRTExecutionEnvironment(SandboxConfig(allow_write=[".", "/tmp"], deny_write=[".env"]))
+    try:
+        settings = json.loads(env._settings_file.read_text())
+        assert settings["filesystem"]["denyWrite"] == [".env", str(env._settings_file)]
+    finally:
+        env._cleanup_settings_file()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_srt_settings_path_has_no_symlinks(tmp_path, monkeypatch):
+    """Sandboxed code could swap a symlink in the path and so replace the policy."""
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    monkeypatch.setattr("tempfile.tempdir", str(link))
+    env = SRTExecutionEnvironment(SandboxConfig())
+    try:
+        assert env._settings_file.parent == real.resolve()
+    finally:
+        env._cleanup_settings_file()
+
+
+@pytest.mark.skipif(not _srt_works(), reason="srt not installed or not usable here")
+async def test_srt_code_cannot_rewrite_its_settings(tmp_path):
+    import tempfile
+
+    config = SandboxConfig(allow_write=[".", tempfile.gettempdir()], allow_all_unix_sockets=True)
+    control = tmp_path / "control"
+    async with SRTExecutionEnvironment(config) as env:
+        settings = env._settings_file
+        before = settings.read_text()
+        await env.execute_command(
+            f"echo ok > {control}; echo '{{}}' > '{settings}'; rm -f '{settings}'"
+        )
+        assert control.read_text() == "ok\n"  # the command ran and may write next to the file
+        assert settings.read_text() == before
 
 
 def _alive(marker: str) -> bool:
