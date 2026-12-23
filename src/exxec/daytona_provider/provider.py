@@ -123,6 +123,7 @@ class DaytonaExecutionEnvironment(ExecutionEnvironment):
         self.keep_alive = keep_alive
         self._client: AsyncDaytona | None = None
         self._sandbox: AsyncSandbox | None = None
+        self._failed_sandbox_id: str | None = None
         # Daytona sandboxes created by `create()` run Linux containers
         self._os_type = "Linux"
         self.ssh_known_hosts = ssh_known_hosts
@@ -144,6 +145,7 @@ class DaytonaExecutionEnvironment(ExecutionEnvironment):
     async def __aenter__(self) -> Self:
         """Create the Daytona client and sandbox, then install dependencies."""
         from daytona import AsyncDaytona, DaytonaConfig
+        from daytona.v2 import SandboxTerminalStateError
 
         await super().__aenter__()
         async with self._cleanup_on_error():
@@ -152,17 +154,24 @@ class DaytonaExecutionEnvironment(ExecutionEnvironment):
             self._client = AsyncDaytona(config)
             client = self._client.v2
             lifecycle: LifecyclePolicyOptions = {"timeout_seconds": max(1, math.ceil(self.timeout))}
-            if self.registry_image is not None:
-                from daytona.v2 import ImageBuilder
+            try:
+                if self.registry_image is not None:
+                    from daytona.v2 import ImageBuilder
 
-                builder = ImageBuilder.from_registry(self.registry_image)
-                self._sandbox = await client.create_from_build(
-                    builder, region=self.region, lifecycle_policy=lifecycle
-                )
-            else:
-                self._sandbox = await client.create(
-                    self.image, region=self.region, lifecycle_policy=lifecycle
-                )
+                    builder = ImageBuilder.from_registry(self.registry_image)
+                    self._sandbox = await client.create_from_build(
+                        builder, region=self.region, lifecycle_policy=lifecycle
+                    )
+                else:
+                    self._sandbox = await client.create(
+                        self.image, region=self.region, lifecycle_policy=lifecycle
+                    )
+            except SandboxTerminalStateError as e:
+                # Raised by SDK >= 2.15 instead of returning a handle: the failed sandbox
+                # may still exist, so remember it for the cleanup in __aexit__.
+                if e.state != "destroyed":
+                    self._failed_sandbox_id = e.sandbox_id
+                raise
             # create() returns the handle even when its wait ended before `started`.
             if self.sandbox.state != "started":
                 await self.sandbox.wait(until="started", timeout=self.timeout)
@@ -198,6 +207,12 @@ class DaytonaExecutionEnvironment(ExecutionEnvironment):
                         logger.warning("Failed to delete Daytona sandbox", exc_info=True)
             if self._client is not None:
                 client, self._client = self._client, None
+                failed_id, self._failed_sandbox_id = self._failed_sandbox_id, None
+                if failed_id is not None and not self.keep_alive:
+                    try:
+                        await client.v2.delete(failed_id)
+                    except Exception:
+                        logger.warning("Failed to delete Daytona sandbox", exc_info=True)
                 try:
                     await client.close()
                 except Exception:
