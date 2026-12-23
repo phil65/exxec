@@ -119,8 +119,9 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
 
     def wrap_command(self, command: str) -> str:
         """Wrap command with srt sandbox."""
-        return shlex.join(["srt", "--settings", str(self._settings_file), command])
+        # `-c`: srt takes a positional argument as a program name, not as a shell line
+        return shlex.join(["srt", "--settings", str(self._settings_file), "-c", command])
 
     def wrap_argv(self, argv: list[str]) -> list[str]:
         """Wrap a program invocation with srt sandbox."""
-        return ["srt", "--settings", str(self._settings_file), shlex.join(argv)]
+        return ["srt", "--settings", str(self._settings_file), "-c", shlex.join(argv)]
