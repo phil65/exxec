@@ -92,7 +92,7 @@ def test_srt_settings_file_is_write_protected_in_the_sandbox():
     env = SRTExecutionEnvironment(SandboxConfig(allow_write=[".", "/tmp"], deny_write=[".env"]))
     try:
         settings = json.loads(env._settings_file.read_text())
-        assert settings["filesystem"]["denyWrite"] == [".env", str(env._settings_file)]
+        assert settings["filesystem"]["denyWrite"] == [".env", str(env._settings_file.parent)]
     finally:
         env._cleanup_settings_file()
 
@@ -107,7 +107,7 @@ def test_srt_settings_path_has_no_symlinks(tmp_path, monkeypatch):
     monkeypatch.setattr("tempfile.tempdir", str(link))
     env = SRTExecutionEnvironment(SandboxConfig())
     try:
-        assert env._settings_file.parent == real.resolve()
+        assert env._settings_file.parent.parent == real.resolve()
     finally:
         env._cleanup_settings_file()
 
@@ -126,6 +126,27 @@ async def test_srt_code_cannot_rewrite_its_settings(tmp_path):
         )
         assert control.read_text() == "ok\n"  # the command ran and may write next to the file
         assert settings.read_text() == before
+
+
+@pytest.mark.skipif(not _srt_works(), reason="srt not installed or not usable here")
+async def test_srt_code_cannot_rewrite_the_settings_of_other_sandboxes(tmp_path):
+    import tempfile
+
+    config = SandboxConfig(allow_write=[".", tempfile.gettempdir()], allow_all_unix_sockets=True)
+    control = tmp_path / "control"
+    async with SRTExecutionEnvironment(config) as env, SRTExecutionEnvironment(config) as other:
+        fs = other.get_fs()
+        targets = [other._settings_file, fs._get_settings_file()]
+        before = [path.read_text() for path in targets]
+        try:
+            for path in targets:
+                await env.execute_command(
+                    f"echo ok >> {control}; echo '{{}}' > '{path}'; rm -f '{path}'"
+                )
+            assert control.read_text() == "ok\nok\n"
+            assert [path.read_text() for path in targets] == before
+        finally:
+            targets[1].unlink(missing_ok=True)
 
 
 def _alive(marker: str) -> bool:

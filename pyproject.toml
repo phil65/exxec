@@ -47,7 +47,7 @@ dependencies = [
   "packaging>=24.0",
   "pydantic",
   "schemez>=2.8.0",
-  "upathtools>=1.29.0",
+  "upathtools>=1.29.5",
 ]
 
 [project.urls]

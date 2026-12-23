@@ -1,11 +1,7 @@
 """Sandboxed execution environment using Anthropic's sandbox-runtime."""
 
 import atexit
-import json
-import os
-from pathlib import Path
 import shlex
-import tempfile
 from typing import TYPE_CHECKING
 
 from exxec.local_provider import LocalExecutionEnvironment
@@ -14,6 +10,7 @@ from exxec_config import SandboxConfig
 
 if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
+    from pathlib import Path
 
     from upathtools.filesystems.sandbox_filesystems import SRTFS
 
@@ -96,22 +93,10 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         )
 
     def _create_settings_file(self) -> Path:
-        """Create temporary srt settings file.
+        """Create the srt settings file, where no sandbox can write to it."""
+        from upathtools.filesystems.sandbox_filesystems.srt_fs import write_srt_settings
 
-        The file itself is in its own `denyWrite`: srt reads it again for every
-        command, and with the temp directory writable (`allow_write=[".", "/tmp"]`)
-        sandboxed code could otherwise rewrite it and run every later command with a
-        policy of its choosing.
-        """
-        settings = self.sandbox_config.to_srt_settings()
-        fd, path_str = tempfile.mkstemp(suffix=".json", prefix="srt-settings-")
-        os.close(fd)
-        # Resolved: a symlink on the way (TMPDIR) could be swapped from inside the sandbox
-        path = Path(path_str).resolve()
-        filesystem = settings["filesystem"]
-        filesystem["denyWrite"] = [*filesystem["denyWrite"], str(path)]
-        path.write_text(json.dumps(settings, indent=2))
-        return path
+        return write_srt_settings(self.sandbox_config.to_srt_settings())
 
     def _cleanup_settings_file(self) -> None:
         """Remove temporary settings file."""
