@@ -3,11 +3,20 @@
 import contextlib
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from exxec import LocalExecutionEnvironment
+from exxec import (
+    BeamExecutionEnvironment,
+    DockerExecutionEnvironment,
+    E2bExecutionEnvironment,
+    LocalExecutionEnvironment,
+    MicrosandboxExecutionEnvironment,
+    ModalExecutionEnvironment,
+    VercelExecutionEnvironment,
+)
 from exxec.srt_provider import SRTExecutionEnvironment
 
 
@@ -55,6 +64,54 @@ async def test_failed_cleanup_still_exits_the_lifespan():
         async with env:
             env._spawn_pty_manager = Broken()  # type: ignore[assignment]
     assert events == ["enter", "exit"]
+
+
+@pytest.mark.parametrize("provider", ["beam", "docker", "e2b", "microsandbox", "modal", "vercel"])
+async def test_processes_end_before_their_sandbox(provider: str):
+    """Ending a process takes calls to the sandbox; if they fail, it still has to go.
+
+    The tool server is last: the sandbox may use it.
+    """
+    events: list[str] = []
+
+    class Processes:
+        async def cleanup(self) -> None:
+            events.append("processes")
+            raise RuntimeError("cleanup failed")
+
+    def end(*args: Any) -> None:
+        events.append("sandbox")
+
+    async def end_async(*args: Any) -> None:
+        end()
+
+    env: Any
+    match provider:
+        case "beam":
+            env = BeamExecutionEnvironment()
+            env.instance = SimpleNamespace(terminate=end)
+        case "docker":
+            env = DockerExecutionEnvironment()
+            env.container = SimpleNamespace(exec=lambda _command: None, stop=end)
+        case "e2b":
+            env = E2bExecutionEnvironment()
+            env.sandbox = SimpleNamespace(kill=end_async)
+        case "microsandbox":
+            env = MicrosandboxExecutionEnvironment()
+            env.sandbox = SimpleNamespace(stop=end_async)
+        case "modal":
+            env = ModalExecutionEnvironment()
+            env.sandbox = SimpleNamespace(terminate=SimpleNamespace(aio=end_async))
+        case "vercel":
+            env = VercelExecutionEnvironment()
+            env._create_operation = SimpleNamespace(__aexit__=end_async)
+    env.lifespan_handler = _lifespan(events)
+    await env.lifespan_handler.__aenter__()
+    env._lifespan_entered = True
+    env._spawn_pty_manager = Processes()
+    with pytest.raises(RuntimeError, match="cleanup failed"):
+        await env.__aexit__(None, None, None)
+    assert events == ["enter", "processes", "sandbox", "exit"]
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc/self/fd")

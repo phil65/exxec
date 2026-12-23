@@ -150,7 +150,11 @@ class ExecutionEnvironment(ABC):
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
-        """Cleanup (stop server, kill process, etc.)."""
+        """End the spawned processes, then the sandbox, then the tool server.
+
+        In this order, since ending a process takes calls to the sandbox and the sandbox
+        may use the server. A failing step doesn't keep the next ones from running.
+        """
         from exxec.process_manager import BaseProcessManager
 
         try:
@@ -159,10 +163,20 @@ class ExecutionEnvironment(ABC):
             if self._spawn_pty_manager is not None:
                 await self._spawn_pty_manager.cleanup()
         finally:
-            # Cleanup server if provided, even if the cleanup above failed
-            if self.lifespan_handler and self._lifespan_entered:
-                self._lifespan_entered = False
-                await self.lifespan_handler.__aexit__(exc_type, exc_val, exc_tb)
+            try:
+                await self._close_sandbox(exc_type, exc_val, exc_tb)
+            finally:
+                if self.lifespan_handler and self._lifespan_entered:
+                    self._lifespan_entered = False
+                    await self.lifespan_handler.__aexit__(exc_type, exc_val, exc_tb)
+
+    async def _close_sandbox(  # noqa: B027
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        """Release what the environment runs in (nothing by default)."""
 
     @property
     def sandbox_id(self) -> str | None:

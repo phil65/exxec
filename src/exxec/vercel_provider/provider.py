@@ -170,29 +170,26 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
 
         return self
 
-    async def __aexit__(
+    async def _close_sandbox(
         self,
         exc_type: type[BaseException] | None,
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
-        """Cleanup sandbox."""
-        try:
-            if self._create_operation is not None:
-                op, self._create_operation = self._create_operation, None
-                self.sandbox = None
-                try:
-                    await op.__aexit__(exc_type, exc_val, exc_tb)
-                except Exception:
-                    logger.warning("Failed to tear down Vercel sandbox", exc_info=True)
-            if self._client is not None:
-                client, self._client = self._client, None
-                try:
-                    await client.aclose()
-                except Exception:
-                    logger.warning("Failed to close Vercel client", exc_info=True)
-        finally:
-            await super().__aexit__(exc_type, exc_val, exc_tb)
+        """Stop the sandbox."""
+        if self._create_operation is not None:
+            op, self._create_operation = self._create_operation, None
+            self.sandbox = None
+            try:
+                await op.__aexit__(exc_type, exc_val, exc_tb)
+            except Exception:
+                logger.warning("Failed to tear down Vercel sandbox", exc_info=True)
+        if self._client is not None:
+            client, self._client = self._client, None
+            try:
+                await client.aclose()
+            except Exception:
+                logger.warning("Failed to close Vercel client", exc_info=True)
 
     async def _get_credentials(self) -> SandboxCredentials:
         from vercel.sandbox import SandboxCredentials
@@ -233,7 +230,9 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
             script_path, wrapped_code = self._prepare_code_execution(code)
             await sandbox.fs.write_text(script_path, wrapped_code)
             cmd, args = self._get_execution_command(script_path)
-            result = await sandbox.run_command(cmd, args, env=self.get_env(), capture_output=True)
+            result = await sandbox.run_command(
+                cmd, args, cwd=self.cwd, env=self.get_env(), capture_output=True
+            )
             stdout = (result.stdout or b"").decode(errors="replace")
             stderr = (result.stderr or b"").decode(errors="replace")
             execution_result, error_info = parse_output(stdout)
@@ -276,7 +275,7 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
         start_time = time.time()
         try:
             result = await sandbox.run_command(
-                cmd, args or None, env=self.get_env(), capture_output=True
+                cmd, args or None, cwd=self.cwd, env=self.get_env(), capture_output=True
             )
             stdout = (result.stdout or b"").decode(errors="replace")
             stderr = (result.stderr or b"").decode(errors="replace")
@@ -317,7 +316,7 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
             await sandbox.fs.write_text(script_path, wrapped_code)
             cmd, args = self._get_execution_command(script_path)
             command = await sandbox.create_command(
-                cmd, args, env=self.get_env(), stderr=subprocess.STDOUT
+                cmd, args, cwd=self.cwd, env=self.get_env(), stderr=subprocess.STDOUT
             )
             process_id = command.id
             yield ProcessStartedEvent(process_id=process_id, command=f"execute({len(code)} chars)")
@@ -393,7 +392,7 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
         yield ProcessStartedEvent(process_id=process_id, command=command)
         try:
             async_cmd = await sandbox.create_command(
-                cmd, args or None, env=self.get_env(), stderr=subprocess.STDOUT
+                cmd, args or None, cwd=self.cwd, env=self.get_env(), stderr=subprocess.STDOUT
             )
             if async_cmd.stdout:
                 async for chunk in decode_chunks(_iter_reads(async_cmd.stdout)):

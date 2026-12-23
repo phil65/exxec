@@ -156,22 +156,19 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
 
         return self
 
-    async def __aexit__(
+    async def _close_sandbox(
         self,
         exc_type: type[BaseException] | None,
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
-        """Cleanup sandbox."""
-        try:
-            if self.sandbox is not None:
-                sandbox, self.sandbox = self.sandbox, None
-                try:
-                    await sandbox.stop()
-                except Exception:
-                    logger.warning("Failed to stop Microsandbox", exc_info=True)
-        finally:
-            await super().__aexit__(exc_type, exc_val, exc_tb)
+        """Stop the sandbox."""
+        if self.sandbox is not None:
+            sandbox, self.sandbox = self.sandbox, None
+            try:
+                await sandbox.stop()
+            except Exception:
+                logger.warning("Failed to stop Microsandbox", exc_info=True)
 
     async def spawn(
         self,

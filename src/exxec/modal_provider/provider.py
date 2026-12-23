@@ -1,7 +1,9 @@
 """Modal execution environment that runs code in serverless sandboxes."""
 
+import asyncio
+import contextlib
 import time
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, Literal, Self
 
 import anyenv
 
@@ -21,7 +23,7 @@ from exxec.parse_output import (
 
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Collection
+    from collections.abc import AsyncGenerator, AsyncIterator, Collection
     from contextlib import AbstractAsyncContextManager
     import os
     from types import TracebackType
@@ -50,6 +52,40 @@ def _get_execution_command(language: Language, script_path: str) -> list[str]:
             return ["npx", "ts-node", script_path]
         case _:
             return ["python", script_path]
+
+
+async def _read_output(process: Any) -> AsyncGenerator[tuple[Literal["stdout", "stderr"], str]]:
+    """Yield the output of a Modal process as it arrives, from both streams at once."""
+    queue: asyncio.Queue[tuple[Literal["stdout", "stderr"], str] | Exception | None]
+    queue = asyncio.Queue()
+
+    async def read(name: Literal["stdout", "stderr"], stream: Any) -> None:
+        try:
+            async for chunk in stream:  # text mode: incrementally decoded chunks
+                queue.put_nowait((name, chunk))
+        except Exception as e:  # noqa: BLE001
+            queue.put_nowait(e)
+        finally:  # also if the SDK cancels the read: the consumer must not wait forever
+            queue.put_nowait(None)
+
+    tasks = [
+        asyncio.create_task(read("stdout", process.stdout)),
+        asyncio.create_task(read("stderr", process.stderr)),
+    ]
+    running = len(tasks)
+    try:
+        while running:
+            item = await queue.get()
+            if isinstance(item, Exception):
+                raise item
+            if item is None:
+                running -= 1
+            else:
+                yield item
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.wait(tasks)
 
 
 class ModalExecutionEnvironment(ExecutionEnvironment):
@@ -189,22 +225,19 @@ class ModalExecutionEnvironment(ExecutionEnvironment):
             )
         return self
 
-    async def __aexit__(
+    async def _close_sandbox(
         self,
         exc_type: type[BaseException] | None,
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
-        """Cleanup sandbox."""
-        try:
-            if self.sandbox is not None:
-                sandbox, self.sandbox = self.sandbox, None
-                try:
-                    await sandbox.terminate.aio()
-                except Exception:
-                    logger.warning("Failed to terminate Modal sandbox", exc_info=True)
-        finally:
-            await super().__aexit__(exc_type, exc_val, exc_tb)
+        """Stop the sandbox."""
+        if self.sandbox is not None:
+            sandbox, self.sandbox = self.sandbox, None
+            try:
+                await sandbox.terminate.aio()
+            except Exception:
+                logger.warning("Failed to terminate Modal sandbox", exc_info=True)
 
     async def send(self, message: str) -> None:
         """Test the Modal environment."""
@@ -274,7 +307,9 @@ class ModalExecutionEnvironment(ExecutionEnvironment):
             # Write script to sandbox using filesystem API
             await sandbox.filesystem.write_text.aio(script_content, script_path)
             cmd = _get_execution_command(self.language, script_path)
-            process = await sandbox.exec.aio(*cmd, timeout=self.timeout, env=self._exec_env())
+            process = await sandbox.exec.aio(
+                *cmd, timeout=self.timeout, workdir=self.cwd, env=self._exec_env()
+            )
             await process.wait.aio()
             stdout = await process.stdout.read.aio() if process.stdout else ""
             stderr = await process.stderr.read.aio() if process.stderr else ""
@@ -319,7 +354,7 @@ class ModalExecutionEnvironment(ExecutionEnvironment):
         effective_timeout = timeout if timeout is not None else self.default_command_timeout
 
         try:
-            exec_kwargs: dict[str, Any] = {"env": self.get_env()}
+            exec_kwargs: dict[str, Any] = {"env": self.get_env(), "workdir": self.cwd}
             if effective_timeout is not None:
                 exec_kwargs["timeout"] = int(effective_timeout)
             process = await sandbox.exec.aio(cmd, *args, **exec_kwargs)
@@ -353,13 +388,13 @@ class ModalExecutionEnvironment(ExecutionEnvironment):
             script_path = get_script_path(self.language)
             await sandbox.filesystem.write_text.aio(script_content, script_path)
             exec_cmd = _get_execution_command(self.language, script_path)
-            process = await sandbox.exec.aio(*exec_cmd, timeout=self.timeout, env=self._exec_env())
+            process = await sandbox.exec.aio(
+                *exec_cmd, timeout=self.timeout, workdir=self.cwd, env=self._exec_env()
+            )
 
-            async for chunk in process.stdout:  # text mode: incrementally decoded chunks
-                yield OutputEvent(process_id=process_id, data=chunk, stream="stdout")
-
-            async for chunk in process.stderr:
-                yield OutputEvent(process_id=process_id, data=chunk, stream="stderr")
+            async with contextlib.aclosing(_read_output(process)) as output:
+                async for stream, chunk in output:
+                    yield OutputEvent(process_id=process_id, data=chunk, stream=stream)
 
             exit_code = await process.wait.aio()
             if exit_code == 0:
@@ -388,14 +423,13 @@ class ModalExecutionEnvironment(ExecutionEnvironment):
         process_id = f"modal_cmd_{id(sandbox)}"
         yield ProcessStartedEvent(process_id=process_id, command=command)
         try:
-            exec_kwargs: dict[str, Any] = {"env": self.get_env()}
+            exec_kwargs: dict[str, Any] = {"env": self.get_env(), "workdir": self.cwd}
             if effective_timeout is not None:
                 exec_kwargs["timeout"] = int(effective_timeout)
             process = await sandbox.exec.aio(cmd, *args, **exec_kwargs)
-            async for chunk in process.stdout:  # text mode: incrementally decoded chunks
-                yield OutputEvent(process_id=process_id, data=chunk, stream="stdout")
-            async for chunk in process.stderr:
-                yield OutputEvent(process_id=process_id, data=chunk, stream="stderr")
+            async with contextlib.aclosing(_read_output(process)) as output:
+                async for stream, chunk in output:
+                    yield OutputEvent(process_id=process_id, data=chunk, stream=stream)
 
             exit_code = await process.wait.aio()
             if exit_code == 0:

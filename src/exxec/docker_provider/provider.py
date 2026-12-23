@@ -129,12 +129,13 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
                 output = _decode(result.output)
                 logger.warning("%s failed: %s", shlex.join(argv), output)
 
-    async def __aexit__(
+    async def _close_sandbox(
         self,
         exc_type: type[BaseException] | None,
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
+        """Stop the container and remove its working directory."""
         try:
             if container := self.container:  # Cleanup container
                 self.container = None
@@ -152,17 +153,14 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
 
                 await asyncio.shield(asyncio.to_thread(stop))
         finally:
-            try:
-                if host_workdir := self.host_workdir:  # Cleanup host working directory
-                    self.host_workdir = None
-                    try:
-                        shutil.rmtree(host_workdir)
-                    except Exception:
-                        logger.warning(
-                            "Failed to remove Docker host workdir %s", host_workdir, exc_info=True
-                        )
-            finally:
-                await super().__aexit__(exc_type, exc_val, exc_tb)
+            if host_workdir := self.host_workdir:  # Cleanup host working directory
+                self.host_workdir = None
+                try:
+                    shutil.rmtree(host_workdir)
+                except Exception:
+                    logger.warning(
+                        "Failed to remove Docker host workdir %s", host_workdir, exc_info=True
+                    )
 
     def get_fs(self) -> SharedDirFileSystem:
         """Return a filesystem for the shared host directory (the container's /workspace).

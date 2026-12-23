@@ -127,23 +127,20 @@ class BeamExecutionEnvironment(ExecutionEnvironment):
             raise RuntimeError(error_msg)
         return self.instance
 
-    async def __aexit__(
+    async def _close_sandbox(
         self,
         exc_type: type[BaseException] | None,
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
-        """Cleanup sandbox."""
-        try:
-            if self.instance is not None:
-                instance, self.instance = self.instance, None
-                if not getattr(instance, "terminated", False):
-                    try:
-                        instance.terminate()
-                    except Exception:
-                        logger.warning("Failed to terminate Beam sandbox", exc_info=True)
-        finally:
-            await super().__aexit__(exc_type, exc_val, exc_tb)
+        """Stop the sandbox."""
+        if self.instance is not None:
+            instance, self.instance = self.instance, None
+            if not getattr(instance, "terminated", False):
+                try:
+                    instance.terminate()
+                except Exception:
+                    logger.warning("Failed to terminate Beam sandbox", exc_info=True)
 
     async def execute(self, code: str) -> ExecutionResult:
         """Execute code in the Beam sandbox."""

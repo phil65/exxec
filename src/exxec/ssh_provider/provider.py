@@ -353,10 +353,6 @@ class SshExecutionEnvironment(ExecutionEnvironment):
                 raise ValueError(msg)  # noqa: TRY301
 
             success = result.returncode == 0
-            # Add tool server URL to code if available
-            if self.server_info and self.language == "python":
-                code = self._inject_tool_server(code)
-
             return ExecutionResult(
                 result=result.stdout if success else None,
                 duration=time.time() - start_time,
@@ -454,20 +450,6 @@ class SshExecutionEnvironment(ExecutionEnvironment):
             return await self.run_in_working_dir(cmd, timeout=self.default_command_timeout)
         finally:
             await self._remove_files(script_path, compiled_path)
-
-    def _inject_tool_server(self, code: str) -> str:
-        """Inject tool server URL into Python code if available."""
-        if not self.server_info:
-            return code
-
-        injection = f"""
-# Tool server configuration injected by anyenv
-import os
-os.environ['TOOL_SERVER_URL'] = '{self.server_info.url}'
-os.environ['TOOL_SERVER_PORT'] = '{self.server_info.port}'
-
-"""
-        return injection + code
 
     async def execute_command(
         self,
