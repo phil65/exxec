@@ -159,6 +159,7 @@ def _patch_daytona(
     *,
     sandbox_id: str = "daytona-sbx-456",
     state: str = "started",
+    create_error: BaseException | None = None,
     wait_error: BaseException | None = None,
     run_side_effect: Any = None,
     delete_error: Exception | None = None,
@@ -200,12 +201,21 @@ def _patch_daytona(
         async def create(self, image: str | None = None, /, **kwargs: Any) -> FakeSandbox:
             calls.append("create")
             create_kwargs.update(kwargs, image=image)
+            if create_error is not None:
+                raise create_error
             return FakeSandbox()
 
         async def create_from_build(self, builder: Any, /, **kwargs: Any) -> FakeSandbox:
             calls.append("create_from_build")
             create_kwargs.update(kwargs, builder=builder)
+            if create_error is not None:
+                raise create_error
             return FakeSandbox()
+
+        async def delete(self, sandbox: str, /, *, timeout: float = 60) -> None:
+            calls.append(f"delete {sandbox}")
+            if delete_error is not None:
+                raise delete_error
 
     class FakeAsyncDaytona:
         def __init__(self, config: Any = None) -> None:
@@ -249,6 +259,48 @@ async def test_daytona_aenter_wait_failure_still_deletes_sandbox(monkeypatch, ca
     assert state.calls == ["create", "wait", "delete", "close"]
     assert "Failed to delete Daytona sandbox" in caplog.text
     assert env.sandbox_id is None
+
+
+@pytest.mark.parametrize("registry_image", [None, "python:3.13-slim"])
+@pytest.mark.parametrize("keep_alive", [False, True])
+async def test_daytona_failed_create_deletes_sandbox_by_id(monkeypatch, registry_image, keep_alive):
+    """SDK >= 2.15 raises for a sandbox that failed to start instead of returning its handle."""
+    pytest.importorskip("daytona")
+    from daytona.v2 import SandboxTerminalStateError
+
+    error = SandboxTerminalStateError("sbx-failed", "error", reason="boom", operation="create")
+    state = _patch_daytona(monkeypatch, create_error=error)
+    env = DaytonaExecutionEnvironment(registry_image=registry_image, keep_alive=keep_alive)
+    with pytest.raises(SandboxTerminalStateError, match="boom"):
+        await env.__aenter__()
+    create = "create" if registry_image is None else "create_from_build"
+    deleted = [] if keep_alive else ["delete sbx-failed"]
+    assert state.calls == [create, *deleted, "close"]
+
+
+async def test_daytona_create_of_destroyed_sandbox_needs_no_delete(monkeypatch):
+    pytest.importorskip("daytona")
+    from daytona.v2 import SandboxTerminalStateError
+
+    error = SandboxTerminalStateError("sbx-gone", "destroyed", operation="create")
+    state = _patch_daytona(monkeypatch, create_error=error)
+    with pytest.raises(SandboxTerminalStateError):
+        await DaytonaExecutionEnvironment().__aenter__()
+    assert state.calls == ["create", "close"]
+
+
+async def test_daytona_failed_create_cleanup_error_is_logged(monkeypatch, caplog):
+    pytest.importorskip("daytona")
+    from daytona.v2 import SandboxTerminalStateError
+
+    error = SandboxTerminalStateError("sbx-failed", "error", operation="create")
+    state = _patch_daytona(
+        monkeypatch, create_error=error, delete_error=RuntimeError("sandbox busy")
+    )
+    with caplog.at_level(logging.WARNING), pytest.raises(SandboxTerminalStateError):
+        await DaytonaExecutionEnvironment().__aenter__()
+    assert state.calls == ["create", "delete sbx-failed", "close"]
+    assert "Failed to delete Daytona sandbox" in caplog.text
 
 
 async def test_daytona_aenter_cancellation_deletes_sandbox_and_propagates(monkeypatch):

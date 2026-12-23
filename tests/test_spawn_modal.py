@@ -186,13 +186,18 @@ async def test_pty_initial_size_and_resize_via_stty() -> None:
             "print('tty', sys.stdout.isatty(), s.lines, s.columns, flush=True)\n"
             "def on_winch(*_):\n"
             "    s = os.get_terminal_size()\n"
+            # stty sets rows and columns one after the other: the first signal can still
+            # see the old columns.
+            "    if (s.lines, s.columns) != (44, 111):\n"
+            "        return\n"
             # os.write + os._exit: print() in a signal handler fails with "reentrant
             # call" when the signal arrives while another print() is still writing.
             "    os.write(1, f'resized {s.lines} {s.columns}\\n'.encode())\n"
             "    os._exit(4)\n"
             "signal.signal(signal.SIGWINCH, on_winch)\n"
             "print('ready', flush=True)\n"
-            "signal.pause()\n"
+            "while True:\n"
+            "    signal.pause()\n"
         )
         handle = await ModalProcessHandle.start(
             as_sandbox(sandbox),

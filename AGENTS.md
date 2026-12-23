@@ -98,16 +98,16 @@ Remote sandbox APIs, used through each vendor's Python SDK (versions in `[projec
 
 | Spec | URL | Targets | Code | Update check |
 |---|---|---|---|---|
-| Beam sandboxes (`beam-client>=0.2.187`) | https://docs.beam.cloud/v2/sandbox/overview | beam-client 0.2.245 (checked 2026-12-11) | `src/exxec/beam_provider/` | same URL |
-| Daytona (`daytona>=2.6`) | https://www.daytona.io/docs/ | daytona SDK 2.11, `AsyncDaytona().v2` namespace, Daytona Cloud only (checked 2026-12-11, not run live) | `src/exxec/daytona_provider/` | same URL |
-| E2B (`e2b>=2.62.0`) | https://e2b.dev/docs | SDK 2.67 (checked 2026-12-11) | `src/exxec/e2b_provider/` | same URL |
-| HopX (`hopx-ai>=0.3.8`) | https://docs.hopx.ai/ | SDK 0.5 (checked 2026-12-11) | `src/exxec/hopx_provider/` | same URL |
-| microsandbox (`microsandbox>=0.6.9`) | https://docs.microsandbox.dev/ | SDK 0.8 (checked 2026-12-11) | `src/exxec/microsandbox_provider/` | same URL |
-| Modal Sandboxes (`modal>=1.4.0`) | https://modal.com/docs/guide/sandbox | SDK 1.7 (checked 2026-12-11) | `src/exxec/modal_provider/` | same URL |
-| Pyodide (run under Deno) | https://pyodide.org/en/stable/ | unpinned (tracks latest) | `src/exxec/pyodide_provider/` | same URL |
-| Sprites (`sprites-py>=0.5.1`) | https://docs.sprites.dev/ | SDK 0.8 (checked 2026-12-11) | `src/exxec/sprites_provider/` | same URL |
-| Anthropic sandbox-runtime (`srt` CLI) | https://github.com/anthropic-experimental/sandbox-runtime | unpinned (tracks latest) | `src/exxec/srt_provider/` | same URL (releases) |
-| Vercel Sandbox (`vercel>=0.12.2`) | https://vercel.com/docs/vercel-sandbox | vercel 0.13 / vercel-sandbox 1.4 (checked 2026-12-11) | `src/exxec/vercel_provider/` | same URL |
+| Beam sandboxes (`beam-client>=0.2.187`) | https://docs.beam.cloud/v2/sandbox/overview | beam-client 0.2.245 (checked 2026-12-23) | `src/exxec/beam_provider/` | same URL |
+| Daytona (`daytona>=2.6`) | https://www.daytona.io/docs/ | daytona SDK 2.18, `AsyncDaytona().v2` namespace, Daytona Cloud only (checked 2026-12-23, not run live) | `src/exxec/daytona_provider/` | same URL |
+| E2B (`e2b>=2.62.0`) | https://e2b.dev/docs | SDK 2.68 (checked 2026-12-23) | `src/exxec/e2b_provider/` | same URL |
+| HopX (`hopx-ai>=0.3.8`) | https://docs.hopx.ai/ | SDK 0.5 (checked 2026-12-23) | `src/exxec/hopx_provider/` | same URL |
+| microsandbox (`microsandbox>=0.6.9`) | https://docs.microsandbox.dev/ | SDK 0.8.5 (checked 2026-12-23; 0.8.6 and 0.8.7 lack wheels, excluded in `pyproject.toml`) | `src/exxec/microsandbox_provider/` | same URL |
+| Modal Sandboxes (`modal>=1.4.0`) | https://modal.com/docs/guide/sandbox | SDK 1.7.1 (checked 2026-12-23) | `src/exxec/modal_provider/` | same URL |
+| Pyodide (run under Deno) | https://pyodide.org/en/stable/ | 0.27.5, pinned by upathtools' `PyodideFS` server script (latest 314.0.8, checked 2026-12-23) | `src/exxec/pyodide_provider/` | same URL |
+| Sprites (`sprites-py>=0.5.1`) | https://docs.sprites.dev/ | SDK 0.9 (checked 2026-12-23) | `src/exxec/sprites_provider/` | same URL |
+| Anthropic sandbox-runtime (`srt` CLI) | https://github.com/anthropic-experimental/sandbox-runtime | unpinned (tracks latest; 0.0.84 checked 2026-12-23) | `src/exxec/srt_provider/` | same URL (releases) |
+| Vercel Sandbox (`vercel>=0.12.2`) | https://vercel.com/docs/vercel-sandbox | vercel 0.13.8 / vercel-sandbox 1.5 (checked 2026-12-23) | `src/exxec/vercel_provider/` | same URL |
 
 ## Pitfalls
 
@@ -118,8 +118,10 @@ Remote sandbox APIs, used through each vendor's Python SDK (versions in `[projec
   `microsandbox`, `modal`, `sprites`, `ssh`, `vercel`, `vt`). `pyghostty` (`vt`) is not on Windows.
 - Daytona uses the 2.x SDK's `v2` namespace, which targets Daytona Cloud only (no custom
   API URL; `DAYTONA_V2_API_URL` selects a regional endpoint). `spawn()` goes through the
-  sandbox's SSH gateway (`ssh_gateway_host` / `ssh_gateway_port`, user `<sandbox id>#<token>`);
-  `get_fs()` raises until upathtools' `DaytonaFS` supports the 2.x SDK.
+  sandbox's SSH gateway (`ssh_gateway_host` / `ssh_gateway_port`, user `<sandbox id>#<token>`).
+  Since SDK 2.15 a sandbox that fails to start makes `create*()` raise
+  `SandboxTerminalStateError` (with `sandbox_id`) instead of returning a handle:
+  `__aexit__` deletes it by id.
 - `[tool.ty.analysis] allowed-unresolved-imports` lists `pyghostty`: its extra is
   platform-gated, so it may be missing from the venv.
 - `[tool.uv] override-dependencies` forces `websockets>=15` (added for beam-client vs the
