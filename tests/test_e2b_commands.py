@@ -109,3 +109,14 @@ async def test_fractional_timeout_is_not_rounded_to_unlimited():
     env = make_env(sandbox)
     await env.execute_command("sleep 1", timeout=0.5)
     assert sandbox.commands.calls[0][1]["timeout"] == 0.5  # noqa: PLR2004
+
+
+async def test_executes_and_streams_in_the_configured_directory():
+    sandbox = FakeSandbox()
+    env = make_env(sandbox, cwd="/work/my project", env_vars={"PROJECT": "demo"})
+    await env.execute("print(1)")
+    await env.execute_command("pwd")
+    _ = [event async for event in env.stream_code("print(1)")]
+    _ = [event async for event in env.stream_command("pwd")]
+    assert [options["cwd"] for _, options in sandbox.commands.calls] == [env.cwd] * 4
+    assert all(options["envs"] == {"PROJECT": "demo"} for _, options in sandbox.commands.calls)

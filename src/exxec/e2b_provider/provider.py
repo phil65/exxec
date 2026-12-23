@@ -249,6 +249,7 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
             result = await _run(
                 sandbox,
                 command,
+                cwd=self.cwd,
                 envs=self.get_env(),
                 timeout=_limit(self.default_command_timeout),
             )
@@ -292,7 +293,11 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
         effective_timeout = timeout if timeout is not None else self.default_command_timeout
         try:
             result = await _run(
-                sandbox, command, envs=self.get_env(), timeout=_limit(effective_timeout)
+                sandbox,
+                command,
+                cwd=self.cwd,
+                envs=self.get_env(),
+                timeout=_limit(effective_timeout),
             )
             success = result.exit_code == 0
             return ExecutionResult(
@@ -340,6 +345,7 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
                 timeout=self.timeout,
                 on_stdout=on_stdout,
                 on_stderr=on_stderr,
+                cwd=self.cwd,
                 envs=self.get_env(),
             )
 
@@ -391,6 +397,7 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
                 command,
                 on_stdout=on_stdout,
                 on_stderr=on_stderr,
+                cwd=self.cwd,
                 envs=self.get_env(),
                 timeout=_limit(effective_timeout),
             )
