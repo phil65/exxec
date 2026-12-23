@@ -149,8 +149,8 @@ async def test_answers_cursor_position_queries() -> None:
         LocalExecutionEnvironment() as env,
         await TerminalSession.start(env, PY, ["-c", script]) as term,
     ):
-        await term.wait_for("reply", timeout=5)
-        assert "reply [1;4R" in term.text()
+        # The whole line: it can arrive in several pieces
+        await term.wait_for("reply [1;4R", timeout=5)
 
 
 @needs_vt[0]
