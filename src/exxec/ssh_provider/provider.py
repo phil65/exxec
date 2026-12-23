@@ -136,7 +136,7 @@ class SshExecutionEnvironment(ExecutionEnvironment):
         import asyncssh
 
         # Build connection arguments
-        self.connect_kwargs = {
+        self.connect_kwargs: dict[str, Any] = {
             "host": self.host,
             "port": self.port,
             "username": self.username,
