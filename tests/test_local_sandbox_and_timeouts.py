@@ -97,6 +97,21 @@ def test_srt_settings_file_is_write_protected_in_the_sandbox():
         env._cleanup_settings_file()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_srt_settings_path_has_no_symlinks(tmp_path, monkeypatch):
+    """Sandboxed code could swap a symlink in the path and so replace the policy."""
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    monkeypatch.setattr("tempfile.tempdir", str(link))
+    env = SRTExecutionEnvironment(SandboxConfig())
+    try:
+        assert env._settings_file.parent == real.resolve()
+    finally:
+        env._cleanup_settings_file()
+
+
 @pytest.mark.skipif(not _srt_works(), reason="srt not installed or not usable here")
 async def test_srt_code_cannot_rewrite_its_settings(tmp_path):
     import tempfile
@@ -107,7 +122,7 @@ async def test_srt_code_cannot_rewrite_its_settings(tmp_path):
         settings = env._settings_file
         before = settings.read_text()
         await env.execute_command(
-            f"echo ok > {control}; echo '{{}}' > {settings}; rm -f {settings}"
+            f"echo ok > {control}; echo '{{}}' > '{settings}'; rm -f '{settings}'"
         )
         assert control.read_text() == "ok\n"  # the command ran and may write next to the file
         assert settings.read_text() == before

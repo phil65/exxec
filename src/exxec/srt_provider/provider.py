@@ -106,7 +106,8 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         settings = self.sandbox_config.to_srt_settings()
         fd, path_str = tempfile.mkstemp(suffix=".json", prefix="srt-settings-")
         os.close(fd)
-        path = Path(path_str)
+        # Resolved: a symlink on the way (TMPDIR) could be swapped from inside the sandbox
+        path = Path(path_str).resolve()
         filesystem = settings["filesystem"]
         filesystem["denyWrite"] = [*filesystem["denyWrite"], str(path)]
         path.write_text(json.dumps(settings, indent=2))
