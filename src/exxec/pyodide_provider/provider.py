@@ -2,7 +2,6 @@
 
 import asyncio
 import contextlib
-import json
 import shutil
 import time
 from typing import TYPE_CHECKING, Any, Self
@@ -17,7 +16,7 @@ from exxec.models import ExecutionResult
 
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator
     from contextlib import AbstractAsyncContextManager
     from types import TracebackType
 
@@ -43,6 +42,10 @@ class PyodideExecutionEnvironment(ExecutionEnvironment):
     - Only pure Python packages work (no C extensions)
     - No real shell command support (WASM limitation)
     - ~2-3s startup time for Pyodide initialization
+    - Running code can't be interrupted: when `execute()` times out or is cancelled, or
+      `stream_code()` is closed before its end, the server is killed. The next request
+      starts a new one, without the variables, files and packages of the old session
+      (`dependencies` are installed again).
     """
 
     def __init__(
@@ -69,7 +72,8 @@ class PyodideExecutionEnvironment(ExecutionEnvironment):
         Args:
             lifespan_handler: Async context manager for tool server (optional)
             dependencies: List of Python packages to pre-install via micropip
-            timeout: Execution timeout in seconds
+            timeout: Execution timeout in seconds (from the start of the code: waiting for
+                an earlier call or a restart of the server doesn't count)
             startup_timeout: Timeout for Pyodide initialization
             allow_net: Network access (True=all, list=specific hosts, False=none)
             allow_read: File read access
@@ -103,6 +107,8 @@ class PyodideExecutionEnvironment(ExecutionEnvironment):
 
         self._process: asyncio.subprocess.Process | None = None
         self._ready = False
+        self._interrupted = False
+        """The server was killed in the middle of a request: the next one needs a new server."""
         self._request_id = 0
         self._lock = asyncio.Lock()
         # Pyodide emulates a Linux-like environment
@@ -110,39 +116,61 @@ class PyodideExecutionEnvironment(ExecutionEnvironment):
 
     async def __aenter__(self) -> Self:
         """Start the Deno/Pyodide server process."""
-        import anyenv
-
         await super().__aenter__()
         async with self._cleanup_on_error():
-            if not self.deno_executable:
-                msg = "Deno executable not found. Install from https://deno.land"
-                raise RuntimeError(msg)
-            cmd = build_command(
-                self.deno_executable,
-                allow_net=self.allow_net,
-                allow_read=self.allow_read,
-                allow_write=self.allow_write,
-                allow_env=self.allow_env,
-                allow_run=self.allow_run,
-                allow_ffi=self.allow_ffi,
-            )
-            self._process = await create_process(*cmd, stdin="pipe", stdout="pipe", stderr="pipe")
-            # Wait for ready signal
-            try:
-                ready_line = await asyncio.wait_for(self._read_line(), timeout=self.startup_timeout)
-            except TimeoutError as e:
-                msg = f"Pyodide initialization timed out after {self.startup_timeout}s"
-                raise RuntimeError(msg) from e
-            ready_msg = anyenv.load_json(ready_line, return_type=dict)
-            if not ready_msg.get("ready"):
-                msg = f"Unexpected startup message: {ready_msg}"
-                raise RuntimeError(msg)
-            self._ready = True
-            # Pre-install dependencies if specified
-            if self.dependencies:
-                await self._send_request("install", {"packages": self.dependencies})
-
+            await self._start_server()
         return self
+
+    async def _start_server(self) -> None:
+        """Start the server process, wait until it is ready and install the dependencies."""
+        import anyenv
+
+        if not self.deno_executable:
+            msg = "Deno executable not found. Install from https://deno.land"
+            raise RuntimeError(msg)
+        cmd = build_command(
+            self.deno_executable,
+            allow_net=self.allow_net,
+            allow_read=self.allow_read,
+            allow_write=self.allow_write,
+            allow_env=self.allow_env,
+            allow_run=self.allow_run,
+            allow_ffi=self.allow_ffi,
+        )
+        self._process = await create_process(*cmd, stdin="pipe", stdout="pipe", stderr="pipe")
+        # Wait for ready signal
+        try:
+            ready_line = await asyncio.wait_for(self._read_line(), timeout=self.startup_timeout)
+        except TimeoutError as e:
+            msg = f"Pyodide initialization timed out after {self.startup_timeout}s"
+            raise RuntimeError(msg) from e
+        ready_msg = anyenv.load_json(ready_line, return_type=dict)
+        if not ready_msg.get("ready"):
+            msg = f"Unexpected startup message: {ready_msg}"
+            raise RuntimeError(msg)
+        self._ready = True
+        # Pre-install dependencies if specified
+        if self.dependencies:
+            await self._request("install", {"packages": self.dependencies})
+
+    async def _ensure_server(self) -> None:
+        """Replace a server that was killed in the middle of a request."""
+        if self._interrupted:
+            await self._kill_process()
+            await self._start_server()
+            self._interrupted = False
+
+    def _interrupt(self) -> None:
+        """Kill the server, the only way to end code that is running there.
+
+        Doesn't wait for the process to exit, so it can be used while cancelled.
+        """
+        logger.warning("Killing the Pyodide server to end running code: its state is lost")
+        self._interrupted = True
+        self._ready = False
+        if self._process is not None and self._process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                self._process.kill()
 
     async def __aexit__(
         self,
@@ -153,6 +181,7 @@ class PyodideExecutionEnvironment(ExecutionEnvironment):
         """Shutdown the Deno/Pyodide server."""
         try:
             ready, self._ready = self._ready, False
+            self._interrupted = False
             if self._process is not None:
                 if ready and self._process.returncode is None:
                     try:
@@ -199,69 +228,92 @@ class PyodideExecutionEnvironment(ExecutionEnvironment):
 
         return line.decode().strip()
 
-    async def _send_request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        """Send a JSON-RPC request and wait for response."""
+    async def _write_request(self, method: str, params: dict[str, Any]) -> int:
+        """Send a JSON-RPC request and return its ID."""
         import anyenv
 
-        async with self._lock:
-            if not self._process or not self._process.stdin:
-                msg = "Process not running"
-                raise RuntimeError(msg)
+        if not self._process or not self._process.stdin:
+            msg = "Process not running"
+            raise RuntimeError(msg)
 
-            self._request_id += 1
-            request = {"id": self._request_id, "method": method, "params": params}
-            request_line = anyenv.dump_json(request) + "\n"
-            self._process.stdin.write(request_line.encode())  # Send request
-            await self._process.stdin.drain()
-            response_line = await self._read_line()  # Read response
-            response = anyenv.load_json(response_line, return_type=dict)
-            if error := response.get("error"):
-                msg = f"{error.get('type', 'Error')}: {error.get('message', 'Unknown')}"
-                raise RuntimeError(msg)
-            return response.get("result", {})  # type: ignore[no-any-return]
+        self._request_id += 1
+        request = {"id": self._request_id, "method": method, "params": params}
+        request_line = anyenv.dump_json(request) + "\n"
+        self._process.stdin.write(request_line.encode())  # Send request
+        await self._process.stdin.drain()
+        return self._request_id
+
+    async def _read_message(self, request_id: int) -> dict[str, Any]:
+        """Read the next message that belongs to a request.
+
+        Skips the ones that are left from earlier requests nobody waited for to the end
+        (e.g. a cancelled filesystem call).
+        """
+        import anyenv
+
+        while True:
+            message = anyenv.load_json(await self._read_line(), return_type=dict)
+            # The server answers a request it can't parse with ID -1
+            if message.get("id") in (request_id, -1):
+                return message
+
+    async def _request(self, method: str, params: dict[str, Any]) -> Any:
+        """Send a JSON-RPC request and wait for the response (the caller holds the lock)."""
+        response = await self._read_message(await self._write_request(method, params))
+        if error := response.get("error"):
+            msg = f"{error.get('type', 'Error')}: {error.get('message', 'Unknown')}"
+            raise RuntimeError(msg)
+        return response.get("result", {})
+
+    async def _send_request(self, method: str, params: dict[str, Any]) -> Any:
+        """Send a JSON-RPC request and wait for response."""
+        async with self._lock:
+            await self._ensure_server()
+            return await self._request(method, params)
 
     async def _stream_request(
         self,
         method: str,
         params: dict[str, Any],
-    ) -> AsyncIterator[dict[str, Any]]:
+    ) -> AsyncGenerator[dict[str, Any]]:
         """Send a streaming request and yield events."""
         async with self._lock:
-            if not self._process or not self._process.stdin:
-                msg = "Process not running"
-                raise RuntimeError(msg)
-
-            self._request_id += 1
-            request_id = self._request_id
-            request = {"id": request_id, "method": method, "params": params}
-            # Send request
-            request_line = json.dumps(request) + "\n"
-            self._process.stdin.write(request_line.encode())
-            await self._process.stdin.drain()
-            # Read events until completion or error
-            while True:
-                response_line = await self._read_line()
-                response = json.loads(response_line)
-                if "error" in response:
-                    error = response["error"]
-                    yield {
-                        "type": "error",
-                        "error": error.get("message", "Unknown"),
-                        "error_type": error.get("type", "Error"),
-                    }
-                    break
-                if "event" in response:
-                    event = response["event"]
-                    yield event
-                    if event.get("type") in ("completed", "error"):
-                        break
+            await self._ensure_server()
+            finished = False
+            try:
+                request_id = await self._write_request(method, params)
+                # Read events until completion or error
+                while not finished:
+                    response = await self._read_message(request_id)
+                    if "error" in response:
+                        error = response["error"]
+                        finished = True
+                        yield {
+                            "type": "error",
+                            "error": error.get("message", "Unknown"),
+                            "error_type": error.get("type", "Error"),
+                        }
+                    elif "event" in response:
+                        event = response["event"]
+                        finished = event.get("type") in ("completed", "error")
+                        yield event
+            except GeneratorExit, asyncio.CancelledError:
+                if not finished:
+                    self._interrupt()
+                raise
 
     async def execute(self, code: str) -> ExecutionResult:
         """Execute Python code in the Pyodide environment."""
         start_time = time.time()
         try:
-            callback = self._send_request("execute", {"code": code})
-            result = await asyncio.wait_for(callback, timeout=self.timeout)
+            async with self._lock:
+                await self._ensure_server()
+                try:
+                    async with asyncio.timeout(self.timeout):
+                        result = await self._request("execute", {"code": code})
+                except TimeoutError, asyncio.CancelledError:
+                    self._interrupt()
+                    raise
             return ExecutionResult(
                 result=result.get("result"),
                 duration=result.get("duration", time.time() - start_time),
@@ -276,7 +328,8 @@ class PyodideExecutionEnvironment(ExecutionEnvironment):
                 result=None,
                 duration=time.time() - start_time,
                 success=False,
-                error=f"Execution timed out after {self.timeout}s",
+                error=f"Execution timed out after {self.timeout}s "
+                "(the session was reset: variables, files and packages are gone)",
                 error_type="TimeoutError",
             )
         except Exception as e:  # noqa: BLE001
@@ -287,33 +340,35 @@ class PyodideExecutionEnvironment(ExecutionEnvironment):
         process_id = f"pyodide_{self._request_id + 1}"
 
         try:
-            async for event in self._stream_request("stream", {"code": code}):
-                event_type = event.get("type")
-                pid = event.get("process_id", process_id)
+            events = self._stream_request("stream", {"code": code})
+            async with contextlib.aclosing(events):
+                async for event in events:
+                    event_type = event.get("type")
+                    pid = event.get("process_id", process_id)
 
-                match event_type:
-                    case "started":
-                        cmd = f"execute({len(code)} chars)"
-                        yield ProcessStartedEvent(process_id=pid, command=cmd)
-                    case "output":
-                        yield OutputEvent(
-                            process_id=pid,
-                            data=event.get("data", ""),
-                            stream=event.get("stream", "stdout"),
-                        )
-                    case "completed":
-                        yield ProcessCompletedEvent(
-                            process_id=pid,
-                            exit_code=event.get("exit_code", 0),
-                            duration=event.get("duration"),
-                        )
-                    case "error":
-                        yield ProcessErrorEvent(
-                            process_id=pid,
-                            error=event.get("error", "Unknown error"),
-                            error_type=event.get("error_type", "ExecutionError"),
-                            exit_code=event.get("exit_code", 1),
-                        )
+                    match event_type:
+                        case "started":
+                            cmd = f"execute({len(code)} chars)"
+                            yield ProcessStartedEvent(process_id=pid, command=cmd)
+                        case "output":
+                            yield OutputEvent(
+                                process_id=pid,
+                                data=event.get("data", ""),
+                                stream=event.get("stream", "stdout"),
+                            )
+                        case "completed":
+                            yield ProcessCompletedEvent(
+                                process_id=pid,
+                                exit_code=event.get("exit_code", 0),
+                                duration=event.get("duration"),
+                            )
+                        case "error":
+                            yield ProcessErrorEvent(
+                                process_id=pid,
+                                error=event.get("error", "Unknown error"),
+                                error_type=event.get("error_type", "ExecutionError"),
+                                exit_code=event.get("exit_code", 1),
+                            )
         except Exception as e:  # noqa: BLE001
             yield ProcessErrorEvent.failed(e, process_id=process_id)
 
