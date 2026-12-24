@@ -39,11 +39,17 @@ LEFTOVER_POLL_INTERVAL = 0.02
 EOT = b"\x04"
 
 _CTTY_HELPER = (
-    "import fcntl, os, sys, termios; "
+    "import fcntl, os, signal, sys, termios; "
     "fcntl.ioctl(0, termios.TIOCSCTTY, 0); "
+    "signal.signal(signal.SIGPIPE, signal.SIG_DFL); "
+    "signal.signal(signal.SIGXFSZ, signal.SIG_DFL); "
     "os.execvp(sys.argv[1], sys.argv[1:])"
 )
-"""Run in the child (already a session leader): make stdin's tty the controlling terminal."""
+"""Run in the child (already a session leader): make stdin's tty the controlling terminal.
+
+Python ignores SIGPIPE and SIGXFSZ at startup and an ignored signal stays ignored after
+`exec`, so both get their default action back for the target program.
+"""
 
 
 class LocalPipeProcessHandle(ProcessHandle):
@@ -170,6 +176,9 @@ class LocalPtyProcessHandle(ProcessHandle):
         os.set_blocking(self._fd, False)
         self._fd_closed = False
         self._pending: set[asyncio.Future[None]] = set()
+        # The event loop keeps one writer callback per fd: a second waiting write would
+        # replace the first one's. Also keeps the data of two writes from mixing.
+        self._write_lock = asyncio.Lock()
 
     @classmethod
     async def start(
@@ -264,20 +273,21 @@ class LocalPtyProcessHandle(ProcessHandle):
             yield chunk
 
     async def write(self, data: bytes) -> None:
-        if self._fd_closed:
-            msg = "Terminal is closed"
-            raise ProcessHandleError(msg)
-        view = memoryview(data)
-        while view:
-            try:
-                written = os.write(self._fd, view)
-            except BlockingIOError:
-                await self._wait_fd(writable=True)
-                if self._fd_closed:
-                    msg = "Terminal is closed"
-                    raise ProcessHandleError(msg) from None
-                continue
-            view = view[written:]
+        async with self._write_lock:
+            if self._fd_closed:
+                msg = "Terminal is closed"
+                raise ProcessHandleError(msg)
+            view = memoryview(data)
+            while view:
+                try:
+                    written = os.write(self._fd, view)
+                except BlockingIOError:
+                    await self._wait_fd(writable=True)
+                    if self._fd_closed:
+                        msg = "Terminal is closed"
+                        raise ProcessHandleError(msg) from None
+                    continue
+                view = view[written:]
 
     async def close_stdin(self) -> None:
         # A terminal has no separate input stream; EOT makes the line

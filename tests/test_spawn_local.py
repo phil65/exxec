@@ -258,6 +258,46 @@ async def test_pty_resize_delivers_sigwinch() -> None:
 
 
 @posix_only
+async def test_pty_concurrent_writes_all_arrive_unmixed(tmp_path: Path) -> None:
+    size = 100_000  # more than the terminal buffers, so both writes have to wait
+    gate = tmp_path / "gate"
+    script = (
+        "import os, sys, time, tty\n"
+        "tty.setraw(0)\n"
+        "os.write(1, b'ready')\n"
+        "while not os.path.exists(sys.argv[1]):\n"
+        "    time.sleep(0.01)\n"
+        f"data = sys.stdin.buffer.read({2 * size})\n"
+        f"print('unmixed', data == b'a' * {size} + b'b' * {size})\n"
+    )
+    async with (
+        LocalExecutionEnvironment() as env,
+        await env.spawn(PY, ["-c", script, str(gate)], pty=PtySize()) as handle,
+    ):
+        output = handle.output()
+        assert await anext(output) == b"ready"
+        writes = [asyncio.create_task(handle.write(char * size)) for char in (b"a", b"b")]
+        await asyncio.sleep(0.05)
+        gate.touch()
+        async with asyncio.timeout(10):
+            await asyncio.gather(*writes)
+            rest = b"".join([chunk async for chunk in output])
+    assert b"unmixed True" in rest
+
+
+@posix_only
+@pytest.mark.parametrize(("signal", "exit_code"), [("PIPE", 141), ("XFSZ", 153)])
+async def test_pty_program_starts_with_default_signal_actions(signal: str, exit_code: int) -> None:
+    command = f"kill -s {signal} $$; echo survived"
+    async with (
+        LocalExecutionEnvironment() as env,
+        await env.spawn(command, pty=PtySize()) as handle,
+    ):
+        assert await read_all(handle) == b""
+        assert await handle.wait() == exit_code
+
+
+@posix_only
 async def test_pty_close_stdin_sends_eof() -> None:
     async with LocalExecutionEnvironment() as env:
         script = "import sys; data = sys.stdin.read(); print('len', len(data))"
