@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 
 
 DEFAULT_QUIET_PERIOD = 0.3
-"""Seconds without output after which the screen is considered settled."""
+"""Seconds without output or input after which the screen is considered settled."""
 
 DEFAULT_WAIT_TIMEOUT = 10.0
 """Default upper bound for `wait_for` / `wait_for_quiet`."""
@@ -76,7 +76,7 @@ class TerminalSession:
         self.screen = screen
         self._broadcaster = OutputBroadcaster(handle)
         self._changed = asyncio.Condition()
-        self._last_output = asyncio.get_running_loop().time()
+        self._last_activity = asyncio.get_running_loop().time()
         self._replies: asyncio.Queue[bytes] = asyncio.Queue()
         self._closed = False
         if answer_queries:
@@ -129,7 +129,7 @@ class TerminalSession:
     async def _feed(self) -> None:
         async for chunk in self._broadcaster.subscribe(replay=True):
             self.screen.feed(chunk)
-            self._last_output = asyncio.get_running_loop().time()
+            self._last_activity = asyncio.get_running_loop().time()
             async with self._changed:
                 self._changed.notify_all()
         async with self._changed:
@@ -215,10 +215,14 @@ class TerminalSession:
         *,
         timeout: float = DEFAULT_WAIT_TIMEOUT,
     ) -> str:
-        """Wait until no output arrived for `quiet` seconds and return the screen.
+        """Wait until the terminal was quiet for `quiet` seconds and return the screen.
+
+        The period counts from the last output or the last input sent through this
+        session, whichever is later: right after `send_line()` the program gets `quiet`
+        seconds to react. Use `wait_for()` for a program that takes longer.
 
         Args:
-            quiet: Seconds without output that count as settled
+            quiet: Seconds without output or input that count as settled
             timeout: Upper bound; the current screen is returned when reached
 
         Returns:
@@ -228,7 +232,7 @@ class TerminalSession:
         deadline = loop.time() + timeout
         while not self.output_finished:
             now = loop.time()
-            remaining_quiet = self._last_output + quiet - now
+            remaining_quiet = self._last_activity + quiet - now
             if remaining_quiet <= 0 or now >= deadline:
                 break
             await asyncio.sleep(min(remaining_quiet, deadline - now))
@@ -239,6 +243,7 @@ class TerminalSession:
     async def send(self, data: str | bytes) -> None:
         """Send raw input (text is UTF-8 encoded; no key translation)."""
         await self.handle.write(data.encode() if isinstance(data, str) else data)
+        self._last_activity = asyncio.get_running_loop().time()
 
     async def send_line(self, text: str) -> None:
         """Type `text` followed by Enter."""
@@ -251,19 +256,20 @@ class TerminalSession:
         """
         application_cursor = self.screen.mode(MODE_APPLICATION_CURSOR_KEYS)
         data = b"".join(encode_key(key, application_cursor=application_cursor) for key in keys)
-        await self.handle.write(data)
+        await self.send(data)
 
     async def paste(self, text: str) -> None:
         """Paste text, using bracketed paste when the program enabled it."""
         data = text.encode()
         if self.screen.mode(MODE_BRACKETED_PASTE):
             data = _PASTE_START + data + _PASTE_END
-        await self.handle.write(data)
+        await self.send(data)
 
     async def resize(self, size: PtySize) -> None:
         """Resize the terminal (program and screen)."""
         await self.handle.resize(size)
         self.screen.resize(size)
+        self._last_activity = asyncio.get_running_loop().time()
 
     # --- lifecycle ------------------------------------------------------------
 

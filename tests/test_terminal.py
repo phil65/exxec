@@ -1,14 +1,20 @@
 """Tests for key encoding, the Ghostty screen emulator and `TerminalSession`."""
 
+import asyncio
 import re
 import sys
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from exxec import LocalExecutionEnvironment
+from exxec.process_handle import ProcessHandle
 from exxec.pty_manager import PtySize
 from exxec.terminal import TerminalSession, encode_key
 
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
 PY = sys.executable
 
@@ -202,3 +208,82 @@ async def test_bracketed_paste_and_resize() -> None:
         assert term.size == PtySize(rows=15, cols=70)
         await term.send_keys("Enter")
         await term.wait_for("size 15 70")
+
+
+class ReactingHandle(ProcessHandle):
+    """A program that prints "answer" as soon as it gets input or a new size."""
+
+    def __init__(self) -> None:
+        super().__init__(pid=None, pty=PtySize())
+        self._chunks: asyncio.Queue[bytes] = asyncio.Queue()
+        self._exited = asyncio.Event()
+
+    async def _iter_output(self) -> AsyncIterator[bytes]:
+        while chunk := await self._chunks.get():
+            yield chunk
+
+    async def write(self, data: bytes) -> None:
+        self._chunks.put_nowait(b"answer")
+
+    async def _resize(self, size: PtySize) -> None:
+        self._chunks.put_nowait(b"answer")
+
+    async def close_stdin(self) -> None:
+        pass
+
+    async def send_signal(self, sig: str) -> None:
+        self._exited.set()
+
+    async def _wait(self) -> int:
+        await self._exited.wait()
+        return 0
+
+    async def _release(self) -> None:
+        self._chunks.put_nowait(b"")
+
+
+class PlainScreen:
+    """A screen that shows the output as it is."""
+
+    def __init__(self) -> None:
+        self.output = ""
+
+    def feed(self, data: bytes) -> None:
+        self.output += data.decode()
+
+    def text(self) -> str:
+        return self.output
+
+    def mode(self, mode: int) -> bool:
+        return False
+
+    def resize(self, size: PtySize) -> None:
+        pass
+
+    def on_reply(self, callback: Any) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+@pytest.mark.parametrize(
+    "act",
+    [
+        lambda term: term.send("x"),
+        lambda term: term.send_line("x"),
+        lambda term: term.send_keys("Enter"),
+        lambda term: term.paste("x"),
+        lambda term: term.resize(PtySize(rows=10, cols=20)),
+    ],
+    ids=["send", "send_line", "send_keys", "paste", "resize"],
+)
+async def test_wait_for_quiet_after_input_to_an_idle_terminal(
+    act: Callable[[TerminalSession], Awaitable[None]],
+) -> None:
+    quiet = 0.2
+    async with TerminalSession(ReactingHandle(), PlainScreen()) as term:  # type: ignore[arg-type]
+        await asyncio.sleep(quiet)
+        assert await term.wait_for_quiet(quiet) == ""
+        await act(term)
+        assert await term.wait_for_quiet(quiet) == "answer"
