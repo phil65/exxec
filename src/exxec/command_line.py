@@ -28,7 +28,8 @@ def build_remote_command_line(
     """Prefix a command line with directory change and environment exports.
 
     Used for environments where cwd and env can only be passed as part of the
-    shell command itself.
+    shell command itself. If the directory change fails, the shell exits with its
+    status and nothing of the command line runs.
 
     Args:
         command_line: Shell command line to run
@@ -41,18 +42,19 @@ def build_remote_command_line(
     Raises:
         ValueError: If an environment variable name is not a valid identifier
     """
+    # `|| exit`, not `&&`: that would guard only the first part of a line like `a; b`.
     parts: list[str] = []
     if cwd:
-        parts.append(f"cd {shlex.quote(cwd)}")
+        parts.append(f"cd {shlex.quote(cwd)} || exit")
     if env:
         invalid = [name for name in env if not _ENV_VAR_NAME.match(name)]
         if invalid:
             msg = f"Invalid environment variable names: {', '.join(invalid)}"
             raise ValueError(msg)
         assignments = " ".join(f"{name}={shlex.quote(value)}" for name, value in env.items())
-        parts.append(f"export {assignments}")
+        parts.append(f"export {assignments} || exit")
     parts.append(command_line)
-    return " && ".join(parts)
+    return "; ".join(parts)
 
 
 def build_spawn_command_line(

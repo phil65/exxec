@@ -257,6 +257,34 @@ async def test_context_exit_kills_remote_process(ssh_env: SshExecutionEnvironmen
     assert handle.returncode == 143  # noqa: PLR2004
 
 
+async def test_missing_cwd_runs_nothing(ssh_env: SshExecutionEnvironment, tmp_path: Path) -> None:
+    missing = str(tmp_path / "missing")
+    async with await ssh_env.spawn("echo first; echo second", cwd=missing) as handle:
+        assert b"second" not in await read_all(handle)
+        assert await handle.wait() != 0
+    ssh_env._remote_work_dir = missing
+    result = await ssh_env.run_in_working_dir("echo first; echo second")
+    assert result.returncode != 0
+    assert "second" not in str(result.stdout)
+
+
+async def test_leaving_ends_background_processes(ssh_server: int, tmp_path: Path) -> None:
+    from exxec.ssh_provider import SshExecutionEnvironment
+
+    ended = tmp_path / "ended"
+    async with SshExecutionEnvironment(
+        host="127.0.0.1", port=ssh_server, username="tester", password="secret", known_hosts=None
+    ) as env:
+        pm = env.process_manager
+        process_id = await pm.start_process(
+            f"trap 'echo > {ended}; exit' TERM; echo ready; while :; do sleep 0.02; done"
+        )
+        async with asyncio.timeout(10):
+            while "ready" not in (await pm.get_output(process_id)).combined:
+                await asyncio.sleep(0.02)
+    assert ended.exists()
+
+
 async def test_process_manager_over_ssh(ssh_env: SshExecutionEnvironment) -> None:
     from exxec.process_manager import SpawnProcessManager
 

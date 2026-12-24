@@ -1,5 +1,6 @@
 """SSH execution environment that runs code on remote machines."""
 
+import asyncio
 import contextlib
 from contextlib import AsyncExitStack
 import shlex
@@ -14,6 +15,7 @@ from exxec.exceptions import NotInitializedError
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
 from exxec.parse_output import wrap_command
+from exxec.process_handle import DEFAULT_KILL_GRACE
 
 
 if TYPE_CHECKING:
@@ -32,6 +34,9 @@ if TYPE_CHECKING:
 
 
 logger = get_logger(__name__)
+
+PROCESS_CLEANUP_TIMEOUT = DEFAULT_KILL_GRACE + 2.0
+"""Seconds the background processes get to end when the environment closes."""
 
 
 class _AsyncClosable(Protocol):
@@ -191,31 +196,59 @@ class SshExecutionEnvironment(ExecutionEnvironment):
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
-        """Clean up remote environment and close SSH connection."""
+        """End the background processes, then the connection, then the tool server."""
         try:
-            if self.connection and self._connection_cm:
-                try:
-                    # Clean up temporary working directory if we created it
-                    if not self.cwd and self._remote_work_dir:
-                        try:
-                            await self.run(f"rm -rf {self._work_dir_arg}")
-                        except Exception:
-                            logger.warning("Failed to remove remote workdir", exc_info=True)
-                        finally:
-                            self._remote_work_dir = None
-                finally:
-                    cm, self._connection_cm = self._connection_cm, None
-                    self.connection = None
-                    try:
-                        await cm.__aexit__(exc_type, exc_val, exc_tb)
-                    except Exception:
-                        logger.warning("Failed to close SSH connection", exc_info=True)
-            try:
-                await self._close_fs()
-            except Exception:
-                logger.warning("Failed to close SSH filesystem", exc_info=True)
+            await self._end_processes()
         finally:
             await super().__aexit__(exc_type, exc_val, exc_tb)
+
+    async def _end_processes(self) -> None:
+        """Kill the background processes, but don't wait for them forever.
+
+        Some servers don't pass signals on (sshd: root logins, forced commands), and
+        killing a process there takes until it ends on its own. Those are given up,
+        so that the environment can close.
+        """
+        from exxec.process_manager import BaseProcessManager
+
+        manager = self._process_manager
+        if not isinstance(manager, BaseProcessManager):
+            return
+        kills = [manager.kill_process(process_id) for process_id in await manager.list_processes()]
+        try:
+            await asyncio.wait_for(asyncio.gather(*kills), timeout=PROCESS_CLEANUP_TIMEOUT)
+        except TimeoutError:
+            logger.warning("Some processes on %s could not be ended", self.host)
+            self._process_manager = None
+
+    async def _close_sandbox(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        """Clean up remote environment and close SSH connection."""
+        if self.connection and self._connection_cm:
+            try:
+                # Clean up temporary working directory if we created it
+                if not self.cwd and self._remote_work_dir:
+                    try:
+                        await self.run(f"rm -rf {self._work_dir_arg}")
+                    except Exception:
+                        logger.warning("Failed to remove remote workdir", exc_info=True)
+                    finally:
+                        self._remote_work_dir = None
+            finally:
+                cm, self._connection_cm = self._connection_cm, None
+                self.connection = None
+                try:
+                    await cm.__aexit__(exc_type, exc_val, exc_tb)
+                except Exception:
+                    logger.warning("Failed to close SSH connection", exc_info=True)
+        try:
+            await self._close_fs()
+        except Exception:
+            logger.warning("Failed to close SSH filesystem", exc_info=True)
 
     async def _close_fs(self) -> None:
         """Close the SFTP channel pool and the filesystem's own SSH connection."""
@@ -231,7 +264,6 @@ class SshExecutionEnvironment(ExecutionEnvironment):
 
     async def _create_fs(self) -> WrapperFileSystem:
         """Create SSHFileSystem with proper event loop integration."""
-        import asyncio
         import os
 
         from fsspec.dircache import DirCache
@@ -386,7 +418,9 @@ class SshExecutionEnvironment(ExecutionEnvironment):
             cmd: Command to run
             timeout: Optional timeout in seconds (None means no timeout)
         """
-        return await self.run(f"cd {self._work_dir_arg} && {with_timeout(cmd, timeout)}")
+        command = with_timeout(cmd, timeout)
+        work_dir = self._remote_work_dir or "."
+        return await self.run(build_remote_command_line(command, work_dir, None))
 
     def _new_script_path(self) -> str:
         """A new script path (no extension): concurrent runs must not share a script."""
@@ -564,7 +598,5 @@ if __name__ == "__main__":
         async with SshExecutionEnvironment("91.99.102.138", "root") as sandbox:
             fs = sandbox.get_fs()
             print(await fs._ls("/"))
-
-    import asyncio
 
     asyncio.run(_main())
