@@ -22,7 +22,7 @@ from exxec.parse_output import hides_result_line, parse_output, strip_result_lin
 
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator
     from contextlib import AbstractAsyncContextManager
     from types import TracebackType
 
@@ -511,6 +511,7 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
         try:
             process = await create_shell_process(
                 command,
+                stdin="devnull",  # not the host's own input
                 stdout="pipe",
                 stderr="pipe",
                 cwd=self.cwd,
@@ -561,8 +562,11 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
                 async for event in self._stream_code_subprocess(code, process_id):
                     yield event
             else:
-                async for event in self._stream_code_local(code, process_id):
-                    yield event
+                events = self._stream_code_local(code, process_id)
+                # Closing this stream ends the code right away
+                async with contextlib.aclosing(events):
+                    async for event in events:
+                        yield event
         except Exception as e:  # noqa: BLE001
             yield ProcessErrorEvent.failed(e, process_id=process_id)
 
@@ -626,83 +630,62 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
         finally:
             await self._finish_process(process, finished=finished)
 
-    async def _stream_code_local(self, code: str, process_id: str) -> AsyncIterator[ExecutionEvent]:
+    async def _stream_code_local(
+        self, code: str, process_id: str
+    ) -> AsyncGenerator[ExecutionEvent]:
         """Execute code locally and stream events."""
-        try:
-            output_queue: asyncio.Queue[str | None] = asyncio.Queue()
-            stdout_capture = StreamCapture(sys.stdout, output_queue)
-            stderr_capture = StreamCapture(sys.stderr, output_queue)
-            execution_done = False
+        output_queue: asyncio.Queue[str | None] = asyncio.Queue()
+        stdout_capture = StreamCapture(sys.stdout, output_queue)
+        stderr_capture = StreamCapture(sys.stderr, output_queue)
+        timeout = self.default_command_timeout
+        time_limit = asyncio.timeout(timeout)
 
-            async def execute_code() -> None:
-                nonlocal execution_done
-                try:
-                    namespace = {"__builtins__": __builtins__}
-
-                    with (
-                        contextlib.redirect_stdout(stdout_capture),
-                        contextlib.redirect_stderr(stderr_capture),
-                    ):
-                        lang: Literal["python", "javascript", "typescript"] = (
-                            "javascript" if self.language == "typescript" else "python"
-                        )
-                        wrapped_code = wrap_code(code, lang)
-
-                        if self.language == "python":
-                            exec(wrapped_code, namespace)
-
-                            if "main" in namespace and callable(namespace["main"]):
-                                main_func = namespace["main"]
-                                if inspect.iscoroutinefunction(main_func):
-                                    result = await asyncio.wait_for(
-                                        main_func(), timeout=self.default_command_timeout
-                                    )
-                                else:
-                                    result = await asyncio.wait_for(
-                                        asyncio.to_thread(main_func),
-                                        timeout=self.default_command_timeout,
-                                    )
-
-                                if result is not None:
-                                    print(f"Result: {result}")
-                            else:
-                                result = namespace.get("_result")
-                                if result is not None:
-                                    print(f"Result: {result}")
-
-                except Exception as e:  # noqa: BLE001
-                    print(f"ERROR: {e}", file=sys.stderr)
-                finally:
-                    execution_done = True
-                    with contextlib.suppress(asyncio.QueueFull):
-                        output_queue.put_nowait(None)  # end of output
-
-            execute_task = asyncio.create_task(execute_code())
-
+        async def execute_code() -> None:
             try:
-                while True:
-                    try:
-                        chunk = await asyncio.wait_for(output_queue.get(), timeout=0.1)
-                        if chunk is None:
-                            break
-                        yield OutputEvent(process_id=process_id, data=chunk, stream="combined")
-                    except TimeoutError:
-                        if execution_done and output_queue.empty():
-                            break
-                        continue
+                namespace = {"__builtins__": __builtins__}
 
-                await execute_task
-                yield ProcessCompletedEvent(process_id=process_id, exit_code=0)
+                with (
+                    contextlib.redirect_stdout(stdout_capture),
+                    contextlib.redirect_stderr(stderr_capture),
+                ):
+                    lang: Literal["python", "javascript", "typescript"] = (
+                        "javascript" if self.language == "typescript" else "python"
+                    )
+                    wrapped_code = wrap_code(code, lang)
 
-            except Exception as e:  # noqa: BLE001
-                if not execute_task.done():
-                    execute_task.cancel()
-                yield ProcessErrorEvent(
-                    process_id=process_id, error=str(e), error_type=type(e).__name__
-                )
+                    if self.language == "python":
+                        exec(wrapped_code, namespace)
 
+                        if "main" in namespace and callable(namespace["main"]):
+                            main_func = namespace["main"]
+                            async with time_limit:
+                                if inspect.iscoroutinefunction(main_func):
+                                    result = await main_func()
+                                else:
+                                    result = await asyncio.to_thread(main_func)
+                        else:
+                            result = namespace.get("_result")
+                        if result is not None:
+                            print(f"Result: {result}")
+            finally:
+                output_queue.put_nowait(None)  # end of output
+
+        execute_task = asyncio.create_task(execute_code())
+        try:
+            while (chunk := await output_queue.get()) is not None:
+                yield OutputEvent(process_id=process_id, data=chunk, stream="combined")
+            await execute_task
         except Exception as e:  # noqa: BLE001
-            yield ProcessErrorEvent.failed(e, process_id=process_id)
+            timed_out = isinstance(e, TimeoutError) and time_limit.expired()
+            error = TimeoutError(f"Execution timed out after {timeout} seconds")
+            yield ProcessErrorEvent.failed(error if timed_out else e, process_id=process_id)
+        else:
+            yield ProcessCompletedEvent(process_id=process_id, exit_code=0)
+        finally:
+            # A closed stream ends the code. (Sync code runs on in its thread, but its
+            # output is no longer captured.)
+            execute_task.cancel()
+            await asyncio.gather(execute_task, return_exceptions=True)
 
     async def stream_command(
         self,

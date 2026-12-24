@@ -74,6 +74,24 @@ async def test_execute_command_builtins_with_timeout(env: SshExecutionEnvironmen
     assert result.stdout == "/\n"
 
 
+@pytest.mark.parametrize("method", ["execute_command", "stream_command"])
+async def test_command_that_reads_stdin_gets_eof(env: SshExecutionEnvironment, method: str):
+    async with asyncio.timeout(10):
+        if method == "execute_command":
+            result = await env.execute_command("cat; echo done")
+            assert result.stdout == "done\n"
+        else:
+            events = [e async for e in env.stream_command("cat; echo done")]
+            assert "".join(e.data for e in events if isinstance(e, OutputEvent)) == "done\n"
+
+
+async def test_write_empty_file(env: SshExecutionEnvironment, tmp_path: Path):
+    target = tmp_path / "empty.txt"
+    async with asyncio.timeout(10):
+        await env.write_file(str(target), "")
+    assert target.read_text() == ""
+
+
 async def test_stream_command_exit_code_and_order(env: SshExecutionEnvironment):
     cmd = "echo one; echo two >&2; echo three; exit 3"
     events = [e async for e in env.stream_command(cmd)]

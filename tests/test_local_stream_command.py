@@ -79,6 +79,37 @@ async def test_closing_stream_kills_process() -> None:
         os.kill(pid, 0)
 
 
+@posix_only
+async def test_command_that_reads_stdin_gets_eof() -> None:
+    async with LocalExecutionEnvironment(default_command_timeout=None) as env, asyncio.timeout(10):
+        events = [event async for event in env.stream_command("cat; echo done")]
+    assert "".join(e.data for e in events if isinstance(e, OutputEvent)) == "done\n"
+    assert isinstance(events[-1], ProcessCompletedEvent)
+
+
+@posix_only
+async def test_failing_to_close_stdin_does_not_fail_the_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from exxec.local_provider.process_handle import LocalPipeProcessHandle
+
+    close = LocalPipeProcessHandle.close_stdin
+    calls = 0
+
+    async def close_stdin(self: LocalPipeProcessHandle) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("process already exited")
+        await close(self)
+
+    monkeypatch.setattr(LocalPipeProcessHandle, "close_stdin", close_stdin)
+    async with LocalExecutionEnvironment() as env:
+        events = [event async for event in env.stream_command("echo done")]
+    assert [e.data for e in events if isinstance(e, OutputEvent)] == ["done\n"]
+    assert isinstance(events[-1], ProcessCompletedEvent)
+
+
 async def test_slow_consumer_does_not_hit_timeout_in_consumer_code() -> None:
     async with LocalExecutionEnvironment() as env:
         events = []
