@@ -16,7 +16,6 @@ from exxec.log import get_logger
 from exxec.models import ExecutionResult
 from exxec.parse_output import (
     hides_result_line,
-    parse_command,
     parse_output,
     strip_result_line,
     wrap_code,
@@ -191,13 +190,14 @@ class BeamExecutionEnvironment(ExecutionEnvironment):
         *,
         timeout: float | None = None,
     ) -> ExecutionResult:
-        """Execute a terminal command in the Beam sandbox."""
+        """Execute a shell command line in the Beam sandbox."""
         self.instance = self.validate_instance()
-        cmd, args = parse_command(command)
         start_time = time.time()
         effective_timeout = timeout if timeout is not None else self.default_command_timeout
         try:
-            process = self.instance.process.exec(cmd, *args, env=self.get_env())
+            process = self.instance.process.exec(
+                "sh", "-c", command, cwd=self.cwd or "/workspace", env=self.get_env()
+            )
             exit_code = await asyncio.wait_for(
                 asyncio.to_thread(process.wait),
                 timeout=effective_timeout,

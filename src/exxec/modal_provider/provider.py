@@ -15,7 +15,6 @@ from exxec.models import ExecutionResult
 from exxec.parse_output import (
     get_script_path,
     hides_result_line,
-    parse_command,
     parse_output,
     strip_result_line,
     wrap_code,
@@ -347,9 +346,8 @@ class ModalExecutionEnvironment(ExecutionEnvironment):
         *,
         timeout: float | None = None,
     ) -> ExecutionResult:
-        """Execute a terminal command in the Modal sandbox."""
+        """Execute a shell command line in the Modal sandbox."""
         sandbox = self._ensure_initialized()
-        cmd, args = parse_command(command)
         start_time = time.time()
         effective_timeout = timeout if timeout is not None else self.default_command_timeout
 
@@ -357,7 +355,7 @@ class ModalExecutionEnvironment(ExecutionEnvironment):
             exec_kwargs: dict[str, Any] = {"env": self.get_env(), "workdir": self.cwd}
             if effective_timeout is not None:
                 exec_kwargs["timeout"] = int(effective_timeout)
-            process = await sandbox.exec.aio(cmd, *args, **exec_kwargs)
+            process = await sandbox.exec.aio("sh", "-c", command, **exec_kwargs)
             await process.wait.aio()
             stdout = await process.stdout.read.aio() if process.stdout else ""
             stderr = await process.stderr.read.aio() if process.stderr else ""
@@ -416,17 +414,16 @@ class ModalExecutionEnvironment(ExecutionEnvironment):
         *,
         timeout: float | None = None,
     ) -> AsyncIterator[ExecutionEvent]:
-        """Execute a terminal command and stream events in the Modal sandbox."""
+        """Execute a shell command line and stream events in the Modal sandbox."""
         sandbox = self._ensure_initialized()
         effective_timeout = timeout if timeout is not None else self.default_command_timeout
-        cmd, args = parse_command(command)
         process_id = f"modal_cmd_{id(sandbox)}"
         yield ProcessStartedEvent(process_id=process_id, command=command)
         try:
             exec_kwargs: dict[str, Any] = {"env": self.get_env(), "workdir": self.cwd}
             if effective_timeout is not None:
                 exec_kwargs["timeout"] = int(effective_timeout)
-            process = await sandbox.exec.aio(cmd, *args, **exec_kwargs)
+            process = await sandbox.exec.aio("sh", "-c", command, **exec_kwargs)
             async with contextlib.aclosing(_read_output(process)) as output:
                 async for stream, chunk in output:
                     yield OutputEvent(process_id=process_id, data=chunk, stream=stream)
