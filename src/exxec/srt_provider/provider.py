@@ -1,20 +1,29 @@
 """Sandboxed execution environment using Anthropic's sandbox-runtime."""
 
 import atexit
+import errno
+import os
+from pathlib import Path
 import shlex
 from typing import TYPE_CHECKING
 
+from exxec.command_line import build_command_line, check_env_names
 from exxec.local_provider import LocalExecutionEnvironment
 from exxec_config import SandboxConfig
 
 
 if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
-    from pathlib import Path
 
     from upathtools.filesystems.sandbox_filesystems import SRTFS
 
     from exxec.models import Language, ServerInfo
+    from exxec.process_handle import ProcessHandle
+    from exxec.pty_manager import PtySize
+
+
+_ENV_PREFIX = "_EXXEC_ENV_"
+"""Names under which `spawn()` hands a caller's variables through srt."""
 
 
 class SRTExecutionEnvironment(LocalExecutionEnvironment):
@@ -27,8 +36,11 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
 
     Requires `srt` CLI to be installed: `npm install -g @anthropic-ai/sandbox-runtime`
 
-    The file methods (`get_fs()`, `set_file_content()`, ...) follow the same rules as
-    commands. Relative paths in the rules refer to the environment's `cwd`.
+    Commands, code, spawned processes and the file methods (`get_fs()`,
+    `set_file_content()`, ...) follow the same rules: srt always starts in the
+    environment's `cwd`, which relative paths in the rules refer to. The `cwd` and `env`
+    of a single process (`spawn()`, process manager, PTY sessions) take effect inside
+    the sandbox and don't change its rules.
 
     `dependencies` are installed with `pip install` when the environment is entered,
     outside the sandbox (with the host's network and file access): the list comes from
@@ -78,6 +90,58 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         self.sandbox_config = sandbox_config or SandboxConfig()
         self._settings_file = self._create_settings_file()
         atexit.register(self._cleanup_settings_file)
+
+    async def spawn(
+        self,
+        command: str,
+        args: list[str] | None = None,
+        *,
+        cwd: str | None = None,
+        env: dict[str, str] | None = None,
+        pty: PtySize | None = None,
+    ) -> ProcessHandle:
+        """Start a process in the sandbox and return a handle to it.
+
+        `cwd` and `env` are set inside the sandbox. srt itself always starts in the
+        environment's `cwd` (its relative rules refer to that) and with the
+        environment's variables: as a Node program looked up in `PATH`, it would
+        otherwise run what the caller's variables name, before there is a sandbox.
+
+        Args:
+            command: Program (with `args`) or shell command line (without)
+            args: Program arguments
+            cwd: Working directory, relative to the environment's
+            env: Additional environment variables
+            pty: Attach to a pseudo-terminal of this size (POSIX only)
+
+        Returns:
+            Handle to the running process
+
+        Raises:
+            FileNotFoundError: If `cwd` doesn't exist
+            NotADirectoryError: If `cwd` is a file
+            ValueError: If an environment variable name is not a valid identifier
+        """
+        if not cwd and not env:
+            return await super().spawn(command, args, pty=pty)
+        lines: list[str] = []
+        if cwd:
+            directory = Path(self.cwd or ".").absolute() / cwd
+            if not directory.is_dir():
+                code = errno.ENOTDIR if directory.exists() else errno.ENOENT
+                raise OSError(code, os.strerror(code), cwd)
+            lines.append(f"cd {shlex.quote(str(directory))} || exit")
+        # The values go through srt's environment under neutral names, not in the
+        # command line, which other users of the machine can see.
+        check_env_names(env or {})
+        values = {}
+        for index, (name, value) in enumerate((env or {}).items()):
+            values[f"{_ENV_PREFIX}{index}"] = value
+            lines.append(f'export {name}="${_ENV_PREFIX}{index}"')
+        if values:
+            lines.append(f"unset {' '.join(values)}")
+        lines.append(build_command_line(command, args))
+        return await super().spawn("\n".join(lines), env=values, pty=pty)
 
     def get_fs(self) -> SRTFS:
         """Get a filesystem whose operations run as commands of this environment.

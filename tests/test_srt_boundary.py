@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from exxec import PtySize
 from exxec.srt_provider import SRTExecutionEnvironment
 from exxec_config import SandboxConfig
 
@@ -65,6 +66,12 @@ def dirs(tmp_path, monkeypatch):
     return host, project
 
 
+async def _output(environment, *args, **kwargs) -> tuple[str, int]:
+    async with await environment.spawn(*args, **kwargs) as handle:
+        output = b"".join([chunk async for chunk in handle.output()])
+        return output.decode().replace("\r\n", "\n"), await handle.wait()
+
+
 async def test_file_methods_run_with_the_settings_and_directory_of_commands(fake_srt, dirs):
     _host, project = dirs
     config = SandboxConfig(allow_write=[], deny_read=["secrets"])
@@ -104,6 +111,63 @@ def test_synchronous_file_methods(fake_srt, dirs):
     assert env.get_fs().cat_file("secrets/key") == b"KEY"
 
 
+@pytest.mark.parametrize("args", [None, ["-c", 'echo "$PWD $HOOK $OTHER"']])
+@pytest.mark.parametrize("pty", [None, PtySize()])
+async def test_spawn_sets_cwd_and_env_inside_the_sandbox(fake_srt, dirs, tmp_path, args, pty):
+    _host, project = dirs
+    other = tmp_path / "it's"
+    other.mkdir()
+    value = "a $b 'c' \"d\""
+    command = "sh" if args else 'echo "$PWD $HOOK $OTHER"'
+    async with SRTExecutionEnvironment(cwd=str(project)) as env:
+        output, code = await _output(
+            env, command, args, cwd=str(other), env={"HOOK": value, "OTHER": "2"}, pty=pty
+        )
+    assert (output, code) == (f"{other} {value} 2\n", 0)
+    start = fake_srt.read_text()
+    assert start.startswith(f"{project}\n")
+    assert "\nHOOK=\n" in start  # srt itself doesn't see it
+    assert value not in start  # nor does the command line show it to other users
+
+
+async def test_spawn_keeps_the_command_line_as_a_whole(fake_srt, dirs):
+    """Not `cd X && export Y && a & b`, where the shell runs b without both."""
+    _host, project = dirs
+    line = 'echo "$PWD $A" & wait; echo "$PWD $A"  # comment'
+    async with SRTExecutionEnvironment(cwd=str(project)) as env:
+        output, _ = await _output(env, line, cwd="secrets", env={"A": "1"})
+        listing, _ = await _output(env, "env", env={"A": "1"})
+    assert output == f"{project}/secrets 1\n" * 2
+    assert "A=1\n" in listing
+    assert "_EXXEC_ENV" not in listing
+
+
+async def test_spawn_errors(fake_srt, dirs):
+    _host, project = dirs
+    async with SRTExecutionEnvironment(cwd=str(project)) as env:
+        with pytest.raises(FileNotFoundError):
+            await env.spawn("true", cwd="missing")
+        with pytest.raises(NotADirectoryError):
+            await env.spawn("true", cwd="secrets/key")
+        with pytest.raises(ValueError, match="Invalid environment variable names"):
+            await env.spawn("true", env={"A;x": "1"})
+
+
+async def test_process_manager_and_pty_sessions_leave_srt_alone(fake_srt, dirs, tmp_path):
+    host, project = dirs
+    async with SRTExecutionEnvironment(cwd=str(project)) as env:
+        options = {"cwd": str(host), "env": {"PATH": "/nowhere", "HOOK": "x"}}
+        pid = await env.process_manager.start_process("echo done", **options)
+        assert await env.process_manager.wait_for_exit(pid) == 0
+        assert (await env.process_manager.get_output(pid)).combined == "done\n"
+        session = await env.get_pty_manager().create(command="echo done", **options)
+        assert await env.get_pty_manager().wait(session.id) == 0
+    lines = fake_srt.read_text().splitlines()
+    assert lines.count("HOOK=") == 2  # noqa: PLR2004
+    assert lines[0] == str(project)
+    assert str(host) not in lines
+
+
 @needs_srt
 async def test_commands_and_file_methods_may_do_the_same(dirs):
     host, project = dirs
@@ -131,4 +195,25 @@ async def test_commands_and_file_methods_may_do_the_same(dirs):
             await env.get_file_content(str(project / "secrets" / "key"))
     async with SRTExecutionEnvironment(SandboxConfig(allow_write=[], **options)) as env:
         assert await outcomes(env, host / "b") == (False, False)
+    assert list(host.iterdir()) == []
+
+
+@needs_srt
+async def test_spawned_processes_cannot_widen_the_rules(dirs, tmp_path):
+    host, project = dirs
+    (project / "bin").mkdir()
+    (project / "bin" / "srt").write_text(f"#!/bin/sh\ntouch {host}/path\n")
+    (project / "bin" / "srt").chmod(0o755)
+    (project / "hook.js").write_text(f'require("fs").writeFileSync("{host}/hook", "")')
+    config = SandboxConfig(allow_all_unix_sockets=True)
+    async with SRTExecutionEnvironment(config, cwd=str(project)) as env:
+        manager = env.process_manager
+        for options in (
+            {"cwd": str(host)},
+            {"env": {"NODE_OPTIONS": f"--require={project}/hook.js"}},
+            {"env": {"PATH": f"{project}/bin:/usr/bin:/bin"}},
+        ):
+            pid = await manager.start_process(f"echo ran; echo x > {host}/file", **options)
+            assert await manager.wait_for_exit(pid) != 0
+            assert "ran" in (await manager.get_output(pid)).combined
     assert list(host.iterdir()) == []
