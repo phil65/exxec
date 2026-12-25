@@ -33,6 +33,9 @@ class _SpawnPtySession:
     broadcaster: OutputBroadcaster
     exit_watcher: asyncio.Task[None] | None = None
     read_stream: AsyncIterator[bytes] | None = None
+    read_task: asyncio.Task[bytes] | None = None
+    """The next chunk of `read_stream`, awaited outside `read()`: cancelling a call
+    (a timeout) would otherwise end the stream."""
     read_leftover: bytes = b""
     read_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -111,14 +114,19 @@ class SpawnPtyManager(PtyManagerProtocol):
     async def read(self, pty_id: str, size: int = 4096) -> bytes:
         """Read up to `size` bytes of output; b"" once the session's output ended.
 
-        The first call replays output retained since the session started.
+        The first call replays output retained since the session started. A call can be
+        cancelled, e.g. by `asyncio.wait_for()`: the next one goes on where it stopped.
         """
         session = self._get(pty_id)
         async with session.read_lock:
             if not session.read_leftover:
                 if session.read_stream is None:
                     session.read_stream = session.broadcaster.subscribe(replay=True)
-                session.read_leftover = await anext(session.read_stream, b"")
+                if session.read_task is None:
+                    session.read_task = asyncio.create_task(_next_chunk(session.read_stream))
+                await asyncio.wait({session.read_task})
+                session.read_leftover = session.read_task.result()
+                session.read_task = None
             data, session.read_leftover = (
                 session.read_leftover[:size],
                 session.read_leftover[size:],
@@ -172,6 +180,10 @@ class SpawnPtyManager(PtyManagerProtocol):
         """Kill all sessions."""
         for pty_id in list(self._sessions):
             await self.kill(pty_id)
+
+
+async def _next_chunk(stream: AsyncIterator[bytes]) -> bytes:
+    return await anext(stream, b"")
 
 
 def _sync_info(session: _SpawnPtySession) -> None:

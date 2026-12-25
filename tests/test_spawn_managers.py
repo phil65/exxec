@@ -16,6 +16,8 @@ from exxec.spawn_pty_manager import SpawnPtyManager
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
+    from exxec.pty_manager import PtyManagerProtocol
+
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX PTYs")
 PY = sys.executable
@@ -201,3 +203,27 @@ async def test_pty_manager_unavailable_without_pty_support() -> None:
     async with NoPty() as env:
         with pytest.raises(NotImplementedError):
             env.get_pty_manager()
+
+
+@posix_only
+async def test_pty_manager_read_goes_on_after_a_timeout() -> None:
+    async with LocalExecutionEnvironment() as env:
+        manager = env.get_pty_manager()
+        info = await manager.create(command="cat")
+        for _ in range(3):
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(manager.read(info.id), 0.02)
+        await manager.write(info.id, b"hello\n")
+        output = b""
+        while output.count(b"hello") < 2:  # the terminal's echo and cat's output  # noqa: PLR2004
+            output += await asyncio.wait_for(manager.read(info.id, 4), 5)
+        # A waiting read ends with the session
+        reader = asyncio.create_task(_read_rest(manager, info.id))
+        await asyncio.sleep(0)
+        await manager.kill(info.id)
+        await asyncio.wait_for(reader, 5)
+
+
+async def _read_rest(manager: PtyManagerProtocol, pty_id: str) -> None:
+    while await manager.read(pty_id):
+        pass
