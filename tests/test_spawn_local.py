@@ -298,6 +298,38 @@ async def test_pty_program_starts_with_default_signal_actions(signal: str, exit_
 
 
 @posix_only
+@pytest.mark.parametrize("pty", [None, PtySize()])
+async def test_missing_program_raises(tmp_path: Path, pty: PtySize | None) -> None:
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "tool").write_text("#!/bin/sh\necho $0")
+    async with LocalExecutionEnvironment(cwd=str(tmp_path)) as env:
+        for program in ("no-such-program", "./no-such-program", str(tmp_path / "missing")):
+            with pytest.raises(FileNotFoundError, match=program):
+                await env.spawn(program, ["a"], pty=pty)
+        with pytest.raises(PermissionError):
+            await env.spawn("bin/tool", ["a"], pty=pty)
+        (tmp_path / "bin" / "tool").chmod(0o755)
+        for program, path in (("bin/tool", "/bin"), ("tool", "/bin:bin")):
+            async with await env.spawn(program, ["a"], env={"PATH": path}, pty=pty) as handle:
+                assert (await read_all(handle)).strip() == b"bin/tool"
+
+
+@posix_only
+async def test_pty_program_that_cannot_run_gives_a_message(tmp_path: Path) -> None:
+    program = tmp_path / "tool"
+    program.write_text("no interpreter line")
+    program.chmod(0o755)
+    async with (
+        LocalExecutionEnvironment() as env,
+        await env.spawn(str(program), ["a"], pty=PtySize()) as handle,
+    ):
+        output = (await read_all(handle)).decode()
+        assert await handle.wait() == 126  # noqa: PLR2004
+    assert output.startswith(f"{program}: ")
+    assert "Traceback" not in output
+
+
+@posix_only
 async def test_pty_close_stdin_sends_eof() -> None:
     async with LocalExecutionEnvironment() as env:
         script = "import sys; data = sys.stdin.read(); print('len', len(data))"

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import uuid
 
 from exxec.output_broadcast import OutputBroadcaster
+from exxec.process_manager import run_all
 from exxec.pty_manager import PtyInfo, PtyManagerProtocol, PtySize
 
 
@@ -178,8 +179,7 @@ class SpawnPtyManager(PtyManagerProtocol):
 
     async def cleanup(self) -> None:
         """Kill all sessions."""
-        for pty_id in list(self._sessions):
-            await self.kill(pty_id)
+        await run_all([self.kill(pty_id) for pty_id in self._sessions])
 
 
 async def _next_chunk(stream: AsyncIterator[bytes]) -> bytes:

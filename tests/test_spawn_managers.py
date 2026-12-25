@@ -1,6 +1,9 @@
 """Tests for the spawn-based process and PTY managers and the output broadcaster."""
 
 import asyncio
+import os
+from pathlib import Path
+import re
 import sys
 from typing import TYPE_CHECKING
 
@@ -222,6 +225,69 @@ async def test_pty_manager_read_goes_on_after_a_timeout() -> None:
         await asyncio.sleep(0)
         await manager.kill(info.id)
         await asyncio.wait_for(reader, 5)
+
+
+@posix_only
+async def test_leaving_the_environment_hangs_up_terminals() -> None:
+    """The shell passes the hangup on to its jobs, which are in groups of their own."""
+    loop = asyncio.get_running_loop()
+    async with LocalExecutionEnvironment() as env:
+        manager = env.get_pty_manager()
+        assert isinstance(manager, SpawnPtyManager)
+        info = await manager.create(command="bash", args=["--norc", "-i"])
+        await manager.write(info.id, b"sleep 300 & echo job-$!-\n")
+        job = None
+        for _ in range(200):
+            if job := re.search(rb"job-(\d+)-", manager._sessions[info.id].broadcaster.backlog):
+                break
+            await asyncio.sleep(0.05)
+        assert job is not None
+        started = loop.time()
+    assert loop.time() - started < 4  # noqa: PLR2004  # no grace period (5 s)
+    for _ in range(100):
+        if not _alive(int(job[1])):
+            break
+        await asyncio.sleep(0.05)
+    assert not _alive(int(job[1]))
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return not Path(f"/proc/{pid}/stat").exists() or " Z " not in Path(
+        f"/proc/{pid}/stat"
+    ).read_text(encoding="utf-8")
+
+
+@posix_only
+async def test_cleanup_ends_processes_at_the_same_time(monkeypatch) -> None:
+    """The grace periods of processes that ignore TERM don't add up."""
+    waiting = 0
+    most = 0
+
+    async def release(process_id: str) -> None:
+        nonlocal waiting, most
+        waiting += 1
+        most = max(most, waiting)
+        await asyncio.sleep(0)
+        waiting -= 1
+        if process_id == ids[0]:
+            raise RuntimeError("first")
+        done.append(process_id)
+
+    async with LocalExecutionEnvironment() as env:
+        manager = env.process_manager
+        assert isinstance(manager, SpawnProcessManager)
+        ids = [await manager.start_process("sleep 30") for _ in range(3)]
+        done: list[str] = []
+        with monkeypatch.context() as patch:
+            patch.setattr(manager, "release_process", release)
+            with pytest.raises(RuntimeError, match="first"):
+                await manager.cleanup()
+    assert most == 3  # noqa: PLR2004
+    assert done == ids[1:]
 
 
 async def _read_rest(manager: PtyManagerProtocol, pty_id: str) -> None:

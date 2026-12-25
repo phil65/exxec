@@ -27,6 +27,7 @@ from exxec.log import get_logger
 
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Iterable
     from pathlib import Path
 
     from exxec.base import ExecutionEnvironment
@@ -40,6 +41,17 @@ DEFAULT_OUTPUT_LIMIT = 1048576
 
 KILLED_EXIT_CODE = 130
 """Exit code reported for processes terminated via `kill_process`."""
+
+
+async def run_all(cleanups: Iterable[Awaitable[object]]) -> None:
+    """Run cleanups at the same time, so that their grace periods don't add up.
+
+    A failing one doesn't keep the others from finishing; the first error is raised then.
+    """
+    results = await asyncio.gather(*cleanups, return_exceptions=True)
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
 
 
 @dataclass
@@ -132,8 +144,7 @@ class BaseProcessManager(ProcessManagerProtocol, ABC):
 
     async def cleanup(self) -> None:
         """Kill all running processes and clear tracking state."""
-        for process_id in list(self._terminals):
-            await self.release_process(process_id)
+        await run_all([self.release_process(process_id) for process_id in self._terminals])
 
 
 class SpawnProcessManager(BaseProcessManager):
