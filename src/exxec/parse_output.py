@@ -209,20 +209,62 @@ def hides_result_line[**P](
 
 
 def wrap_python_code(code: str) -> str:
-    """Wrap Python code for execution."""
+    """Wrap Python code for execution.
+
+    The code is compiled on its own (so it can start with `__future__` imports, and
+    tracebacks show its own line numbers) and runs in the script's namespace, as
+    `__main__`. The wrapper calls `main()` afterwards, unless the code has already done
+    that, usually in an `if __name__ == "__main__":` block. Then the result is what that
+    call returned.
+    """
     return f"""
 import asyncio
 import json
 import traceback
 import inspect
 
+_main_call = {{}}
+
+def _track_main(function):
+    import functools
+
+    if not inspect.isfunction(function):
+        return function
+    if inspect.iscoroutinefunction(function):
+        async def main(*args, **kwargs):
+            _main_call["result"] = None
+            _main_call["result"] = result = await function(*args, **kwargs)
+            return result
+    else:
+        def main(*args, **kwargs):
+            _main_call["result"] = None
+            _main_call["result"] = result = function(*args, **kwargs)
+            return result
+    return functools.wraps(function)(main)
+
+def _compile_code(source):
+    import ast
+    import linecache
+
+    # Lets tracebacks show the source lines
+    linecache.cache["<code>"] = (len(source), None, source.splitlines(True), "<code>")
+    tree = ast.parse(source, "<code>")
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "main":
+            start = node.decorator_list[0] if node.decorator_list else node
+            decorator = ast.copy_location(ast.Name("_track_main", ast.Load()), start)
+            node.decorator_list.insert(0, decorator)
+    return compile(tree, "<code>", "exec", dont_inherit=True)
+
 # User code
-{code}
+exec(_compile_code({code!r}), globals())
 
 # Execution wrapper
 async def _execute_main():
     try:
-        if "main" in globals() and callable(globals()["main"]):
+        if _main_call:
+            result = _main_call["result"]
+        elif "main" in globals() and callable(globals()["main"]):
             main_func = globals()["main"]
             if inspect.iscoroutinefunction(main_func):
                 result = await main_func()
