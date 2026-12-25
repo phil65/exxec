@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from exxec import LocalExecutionEnvironment
+from exxec.events import ProcessErrorEvent
 from exxec.parse_output import parse_output, strip_result_line, wrap_python_code
 
 
@@ -97,6 +98,52 @@ async def test_streamed_nan_result_is_no_error() -> None:
     async with LocalExecutionEnvironment(isolated=True) as env:
         events = [event async for event in env.stream_code("_result = float('nan')")]
     assert events[-1].event_type == "completed"
+
+
+EXITS: list[tuple[str, Any]] = [
+    ("sys.exit()", None),
+    ("_result = 5\nsys.exit(0)", 5),
+    ("def main(): raise RuntimeError\nsys.exit(0)", None),
+    ("def main(): sys.exit(0)", None),
+    ("async def main(): sys.exit()", None),
+    ("def main(): return 0\nsys.exit(main())", 0),
+]
+
+
+@pytest.mark.parametrize(("code", "expected"), EXITS)
+async def test_exit_with_status_0_is_a_success(code: str, expected: Any) -> None:
+    code = f"import sys\nprint('ran')\n{code}"
+    for isolated in (True, False):
+        async with LocalExecutionEnvironment(isolated=isolated) as env:
+            result = await env.execute(code)
+            assert (result.success, result.result, result.error) == (True, expected, None)
+            last = [event async for event in env.stream_code(code)][-1]
+            assert last.event_type == "completed"
+
+
+@pytest.mark.parametrize(
+    "code", ["sys.exit(3)", "def main(): sys.exit(3)", "async def main(): sys.exit(3)"]
+)
+async def test_exit_with_another_status_is_a_failure(code: str) -> None:
+    for isolated in (True, False):
+        async with LocalExecutionEnvironment(isolated=isolated) as env:
+            result = await env.execute(f"import sys\n{code}")
+            assert (result.success, result.exit_code) == (False, 3)
+            last = [event async for event in env.stream_code(f"import sys\n{code}")][-1]
+            assert isinstance(last, ProcessErrorEvent)
+            assert last.exit_code == 3  # noqa: PLR2004
+
+
+@pytest.mark.parametrize("raised", ["SystemExit('message')", "KeyboardInterrupt('message')"])
+async def test_in_process_code_cannot_end_the_host_program(raised: str) -> None:
+    async with LocalExecutionEnvironment() as env:
+        for code in (f"raise {raised}", f"async def main(): raise {raised}"):
+            result = await env.execute(code)
+            assert (result.success, result.error) == (False, "message")
+            assert result.error_type == raised.partition("(")[0]
+            last = [event async for event in env.stream_code(code)][-1]
+            assert isinstance(last, ProcessErrorEvent)
+            assert last.error == "message"
 
 
 async def test_execute_script_with_a_main_guard() -> None:

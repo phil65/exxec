@@ -65,7 +65,7 @@ class ProcessErrorEvent(BaseExecutionEvent):
 
     @classmethod
     def failed(
-        cls, exception: Exception, process_id: str, exit_code: int | None = None
+        cls, exception: BaseException, process_id: str, exit_code: int | None = None
     ) -> ProcessErrorEvent:
         """Create a ProcessErrorEvent from an exception."""
         return cls(

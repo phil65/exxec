@@ -33,6 +33,8 @@ class CodeOutcome:
 
     result: Any = None
     error: BaseException | None = None
+    exit_code: int | None = None
+    """Status of a `sys.exit()` that `error` stands for."""
 
 
 class CodeRun:
@@ -98,6 +100,17 @@ class CodeRun:
         return True
 
     def _execute(self) -> CodeOutcome:
+        try:
+            return CodeOutcome(self._result())
+        except SystemExit as e:
+            if (status := _runner["exit_status"](e)) == 0:
+                return CodeOutcome()
+            text = f"Exited with code {status}" if isinstance(e.code, int) else str(e.code)
+            return CodeOutcome(error=SystemExit(text), exit_code=status)
+        except BaseException as e:  # noqa: BLE001
+            return CodeOutcome(error=e)
+
+    def _result(self) -> Any:
         # Streamed code always had these names without an import
         namespace: dict[str, Any] = {
             "__builtins__": __builtins__,
@@ -107,20 +120,17 @@ class CodeRun:
             "traceback": traceback,
         }
         run = _runner["Run"](namespace)
-        try:
-            run.body(self._code, "<string>")
-            if run.main_call:
-                return CodeOutcome(run.main_call["result"])
-            main = namespace.get("main")
-            if not callable(main):
-                return CodeOutcome(namespace.get("_result"))
-            if self._stopped:
-                return CodeOutcome()
-            if inspect.iscoroutinefunction(main):
-                return CodeOutcome(asyncio.run(self._await_main(main)))
-            return CodeOutcome(main())
-        except BaseException as e:  # noqa: BLE001
-            return CodeOutcome(error=e)
+        run.body(self._code, "<string>")
+        if run.main_call:
+            return run.main_call["result"]
+        main = namespace.get("main")
+        if run.exited or not callable(main):
+            return namespace.get("_result")
+        if self._stopped:
+            return None
+        if inspect.iscoroutinefunction(main):
+            return asyncio.run(self._await_main(main))
+        return main()
 
     async def _await_main(self, main: Any) -> Any:
         task = asyncio.current_task()

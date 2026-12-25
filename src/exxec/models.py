@@ -52,7 +52,7 @@ class ExecutionResult:
     @classmethod
     def failed(
         cls,
-        exception: Exception,
+        exception: BaseException,
         start_time: float,
         error_type: str | None = None,
     ) -> ExecutionResult:

@@ -223,6 +223,7 @@ class Run:
     def __init__(self, namespace):
         self.namespace = namespace
         self.main_call = {}
+        self.exited = False  # the body ended with sys.exit(0)
 
     def body(self, source, filename):
         tree = ast.parse(source, filename)
@@ -235,6 +236,10 @@ class Run:
         self.namespace[TRACK] = self.track
         try:
             exec(code, self.namespace)
+        except SystemExit as e:
+            if exit_status(e) != 0:
+                raise
+            self.exited = True
         finally:
             self.namespace.pop(TRACK, None)
 
@@ -258,15 +263,25 @@ class Run:
         if self.main_call:
             return self.main_call["result"]
         main = self.namespace.get("main")
-        if not callable(main):
+        if self.exited or not callable(main):
             return self.namespace.get("_result")
         return await main() if inspect.iscoroutinefunction(main) else main()
 
     async def report(self):
         try:
             return {"result": await self.result(), "success": True}
+        except SystemExit as e:
+            if exit_status(e) != 0:
+                raise
+            return {"result": None, "success": True}
         except Exception as e:
             return failure(e)
+
+def exit_status(e):
+    # Like the interpreter: no code is a success, a text a message for a failure
+    if e.code is None:
+        return 0
+    return int(e.code) if isinstance(e.code, int) else 1
 
 def failure(e):
     return {
@@ -308,7 +323,8 @@ def wrap_python_code(code: str) -> str:
     tracebacks show its own line numbers) and runs in the script's namespace, as
     `__main__`. The wrapper calls `main()` afterwards, unless the code has already done
     that, usually in an `if __name__ == "__main__":` block. Then the result is what that
-    call returned. A result that JSON can't represent is reported as its `repr()`.
+    call returned. `sys.exit()` with status 0 counts as a normal end, any other status is
+    the script's exit code. A result that JSON can't represent is reported as its `repr()`.
     """
     return f"""
 import asyncio

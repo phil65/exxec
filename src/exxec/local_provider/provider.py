@@ -14,7 +14,7 @@ from anyenv.processes import create_process, create_shell_process
 
 from exxec.base import ExecutionEnvironment, OSType
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
-from exxec.local_provider.in_process import CodeRun, capture_output, not_captured
+from exxec.local_provider.in_process import CodeOutcome, CodeRun, capture_output, not_captured
 from exxec.local_provider.utils import find_executable
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
@@ -278,10 +278,10 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
                 outcome = await CodeRun(code).run(self.default_command_timeout)
         except TimeoutError as e:
             return ExecutionResult.failed(e, start_time)
-        if isinstance(outcome.error, Exception):
-            return ExecutionResult.failed(outcome.error, start_time)
         if outcome.error is not None:
-            raise outcome.error
+            result = ExecutionResult.failed(outcome.error, start_time)
+            result.exit_code = outcome.exit_code
+            return result
         duration = time.time() - start_time
         return ExecutionResult(result=outcome.result, duration=duration, success=True)
 
@@ -620,14 +620,13 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
         """Execute code in a thread of the current process and stream events."""
         output_queue: asyncio.Queue[str | None] = asyncio.Queue()
 
-        async def execute_code() -> None:
+        async def execute_code() -> CodeOutcome:
             try:
                 with capture_output(output_queue):
                     outcome = await CodeRun(code).run(self.default_command_timeout)
-                    if outcome.error is not None:
-                        raise outcome.error
                     if outcome.result is not None:
                         print(f"Result: {outcome.result}")
+                    return outcome
             finally:
                 output_queue.put_nowait(None)  # end of output
 
@@ -635,11 +634,14 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
         try:
             while (chunk := await output_queue.get()) is not None:
                 yield OutputEvent(process_id=process_id, data=chunk, stream="combined")
-            await execute_task
+            outcome = await execute_task
         except Exception as e:  # noqa: BLE001
             yield ProcessErrorEvent.failed(e, process_id=process_id)
         else:
-            yield ProcessCompletedEvent(process_id=process_id, exit_code=0)
+            if outcome.error is None:
+                yield ProcessCompletedEvent(process_id=process_id, exit_code=0)
+            else:
+                yield ProcessErrorEvent.failed(outcome.error, process_id, outcome.exit_code)
         finally:
             # A closed stream ends the code (synchronous code can only be left alone).
             execute_task.cancel()
