@@ -337,10 +337,8 @@ class BeamExecutionEnvironmentConfig(BaseExecutionEnvironmentConfig):
 
     type: Literal["beam"] = Field("beam", init=False)
 
-    cpu: float | str = Field(
+    cpu: Annotated[float, Field(ge=0.1, le=64.0)] | str = Field(
         default=1.0,
-        ge=0.1,
-        le=64.0,
         title="CPU Cores",
         examples=[0.5, 1.0, 2.0, "1500m"],
     )
@@ -701,7 +699,7 @@ class SshExecutionEnvironmentConfig(BaseExecutionEnvironmentConfig):
             password=password_str,
             private_key_path=self.private_key_path,
             port=self.port,
-            timeout=self.sandbox_timeout,
+            connect_timeout=self.sandbox_timeout,
             default_command_timeout=self.default_command_timeout,
             language=self.language,
             cwd=self.cwd,

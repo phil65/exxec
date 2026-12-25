@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Self
 import uuid
 
 from exxec.base import ExecutionEnvironment
-from exxec.command_line import with_timeout
+from exxec.command_line import TIMEOUT_EXIT_CODE, hit_timeout, with_timeout
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
 from exxec.exceptions import NotInitializedError
 from exxec.log import get_logger
@@ -279,15 +279,14 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
             )
             stdout = (result.stdout or b"").decode(errors="replace")
             stderr = (result.stderr or b"").decode(errors="replace")
-            # Exit code 124 is timeout's exit code when command times out
-            if result.returncode == 124:  # noqa: PLR2004
+            if hit_timeout(result.returncode, effective_timeout, time.time() - start_time):
                 return ExecutionResult(
                     result=None,
                     duration=time.time() - start_time,
                     success=False,
                     error=f"Command timed out after {effective_timeout} seconds",
                     error_type="TimeoutError",
-                    exit_code=124,
+                    exit_code=TIMEOUT_EXIT_CODE,
                     stdout=stdout,
                     stderr=stderr,
                 )
@@ -390,6 +389,7 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
         cmd, args = "sh", ["-c", with_timeout(command, effective_timeout)]
         process_id = f"vercel_cmd_{id(sandbox)}"
         yield ProcessStartedEvent(process_id=process_id, command=command)
+        start_time = time.time()
         try:
             async_cmd = await sandbox.create_command(
                 cmd, args or None, cwd=self.cwd, env=self.get_env(), stderr=subprocess.STDOUT
@@ -399,13 +399,12 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
                     yield OutputEvent(process_id=process_id, data=chunk, stream="combined")
 
             exit_code = await async_cmd.wait()
-            # Exit code 124 is timeout's exit code when command times out
-            if exit_code == 124:  # noqa: PLR2004
+            if hit_timeout(exit_code, effective_timeout, time.time() - start_time):
                 yield ProcessErrorEvent(
                     process_id=process_id,
                     error=f"Command timed out after {effective_timeout} seconds",
                     error_type="TimeoutError",
-                    exit_code=exit_code,
+                    exit_code=TIMEOUT_EXIT_CODE,
                 )
             elif exit_code == 0:
                 yield ProcessCompletedEvent(process_id=process_id, exit_code=exit_code)

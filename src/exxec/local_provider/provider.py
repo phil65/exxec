@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
     from exxec.events import ExecutionEvent
     from exxec.models import Language, ServerInfo
+    from exxec.pep723 import ScriptMetadata
     from exxec.process_handle import ProcessHandle
     from exxec.pty_manager import PtySize
 
@@ -421,6 +422,26 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
             Wrapped argv
         """
         return argv
+
+    @classmethod
+    def _for_script(cls, metadata: ScriptMetadata, **kwargs: object) -> Self:
+        """Create the environment that runs a PEP 723 script.
+
+        Dependencies are only installed for isolated code. So a script with dependencies
+        that this process doesn't have runs isolated, unless the caller decides on it.
+        """
+        from exxec.pep723 import missing_dependencies
+
+        env = super()._for_script(metadata, **kwargs)
+        if env.isolated or not (missing := missing_dependencies(metadata.dependencies)):
+            return env
+        if "isolated" not in kwargs:
+            return super()._for_script(metadata, isolated=True, **kwargs)
+        logger.warning("Not installed, since the script doesn't run isolated: %s", missing)
+        return env
+
+    async def _python_version(self) -> str | None:
+        return await super()._python_version() if self.isolated else platform.python_version()
 
     async def spawn(
         self,

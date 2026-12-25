@@ -5,6 +5,7 @@ using the Hopx SDK's WebSocket terminal API.
 """
 
 import asyncio
+import contextlib
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -62,6 +63,8 @@ class HopxPtyManager(BasePtyManager):
                     break
         except Exception:  # noqa: BLE001
             session.info.status = "exited"
+        finally:
+            session._output_event.set()  # wakes `stream()`, which ends then
 
     async def create(
         self,
@@ -179,7 +182,9 @@ class HopxPtyManager(BasePtyManager):
             data = b"".join(session._output_buffer)
             session._output_buffer.clear()
             session._output_event.clear()
-            return data[:size] if len(data) > size else data
+            if rest := data[size:]:
+                session._output_buffer.append(rest)
+            return data[:size]
 
         return b""
 
@@ -200,17 +205,19 @@ class HopxPtyManager(BasePtyManager):
             msg = f"PTY session {pty_id} not found"
             raise KeyError(msg)
 
-        while session.info.status == "running":
-            try:
-                await asyncio.wait_for(session._output_event.wait(), timeout=0.5)
-            except TimeoutError:
-                continue
-
+        while True:
+            # Checked first: what arrived before the program ended is still delivered
+            running = session.info.status == "running"
+            session._output_event.clear()
             if session._output_buffer:
                 data = b"".join(session._output_buffer)
                 session._output_buffer.clear()
-                session._output_event.clear()
                 yield data
+            elif not running:
+                return
+            else:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(session._output_event.wait(), timeout=0.5)
 
     async def kill(self, pty_id: str) -> bool:
         """Kill a PTY session.

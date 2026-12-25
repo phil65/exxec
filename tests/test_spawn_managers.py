@@ -155,14 +155,16 @@ async def test_pty_manager_resize_and_list() -> None:
         script = (
             # os.write + os._exit: the signal can arrive while print('ready') is still
             # writing, and a print() in the handler then fails with "reentrant call".
-            "import os, signal\n"
+            "import os, signal, time\n"
             "def on_winch(*_):\n"
             "    size = os.get_terminal_size()\n"
             "    os.write(1, f'size {size.lines} {size.columns}\\n'.encode())\n"
             "    os._exit(0)\n"
             "signal.signal(signal.SIGWINCH, on_winch)\n"
             "print('ready', flush=True)\n"
-            "signal.pause()\n"
+            # Not signal.pause(): it waits forever if the signal arrives just before the call.
+            "while True:\n"
+            "    time.sleep(0.05)\n"
         )
         info = await manager.create(command=PY, args=["-c", script])
         assert [session.id for session in await manager.list_sessions()] == [info.id]
