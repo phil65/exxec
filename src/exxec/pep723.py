@@ -101,11 +101,12 @@ def parse_script_metadata(content: str) -> ScriptMetadata:
         raise ScriptError(msg) from exc
 
 
-def missing_dependencies(dependencies: list[str]) -> list[str]:
+def missing_dependencies(dependencies: list[str], *, any_version: bool = False) -> list[str]:
     """Return the dependencies that aren't installed in this process's interpreter.
 
     Args:
         dependencies: PEP 508 requirements; what can't be parsed counts as missing
+        any_version: Accept versions that don't fit, too
     """
     from importlib import metadata
 
@@ -119,7 +120,7 @@ def missing_dependencies(dependencies: list[str]) -> list[str]:
             version = metadata.version(requirement.name)
         except InvalidRequirement, metadata.PackageNotFoundError:
             return False
-        return requirement.specifier.contains(version, prereleases=True)
+        return any_version or requirement.specifier.contains(version, prereleases=True)
 
     return [dependency for dependency in dependencies if not is_installed(dependency)]
 

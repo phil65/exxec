@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import shutil
 import sys
+import tempfile
 import time
 from typing import TYPE_CHECKING, Literal, Self
 
@@ -16,7 +17,7 @@ from anyenv.processes import create_process, create_shell_process
 from exxec.base import ExecutionEnvironment, OSType
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
 from exxec.local_provider.in_process import CodeOutcome, CodeRun, capture_output, not_captured
-from exxec.local_provider.utils import find_executable
+from exxec.local_provider.utils import find_executable, host_python
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
 from exxec.parse_output import (
@@ -194,6 +195,9 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
         self._process_groups: set[int] = set()
         """Process groups started here (each process starts its own session): all of
         them, with whatever they left running, end when the environment closes."""
+        self._own_packages = False
+        """Install the dependencies for this environment only, not into the interpreter."""
+        self._packages_dir: tempfile.TemporaryDirectory[str] | None = None
         self.root_path = root_path
         # Local provider knows OS statically
         self._os_type = _platform_os_type()
@@ -209,27 +213,15 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
                 and self.language == "python"
                 and self.executable
             ):
-                # Into the interpreter that runs the code. The dependency list is the
-                # environment's own configuration, so this runs outside a sandbox.
-                argv = [self.executable, "-m", "pip", "install", *self.dependencies]
-                try:
-                    process = await create_process(
-                        *argv, stdout="pipe", stderr="pipe", start_new_session=NEW_SESSION
-                    )
-                    self._track_group(process.pid)
-                    try:
-                        _, stderr = await asyncio.wait_for(
-                            process.communicate(), timeout=self.default_command_timeout
-                        )
-                    finally:
-                        await _kill_process_group(process)
-                    if process.returncode:
-                        logger.warning(
-                            "Installing %s failed: %s", self.dependencies, _decode(stderr)
-                        )
-                except Exception as e:  # noqa: BLE001
+                # The dependency list is the environment's own configuration, so this runs
+                # outside a sandbox.
+                pip_install = [self.executable, "-m", "pip", "install"]
+                if self._own_packages:
+                    await self._install_own_packages(pip_install)
+                # Into the interpreter that runs the code
+                elif error := await self._run_installer([*pip_install, *self.dependencies]):
                     # Don't fail: the code might still work
-                    logger.warning("Installing %s failed: %s", self.dependencies, e)
+                    logger.warning("Installing %s failed: %s", self.dependencies, error)
             elif self.dependencies and self.language != "python":
                 # Not into the user's own project
                 logger.warning(
@@ -237,6 +229,70 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
                     self.dependencies,
                 )
         return self
+
+    async def _run_installer(self, argv: list[str]) -> str | None:
+        """Run a package installer; returns why it failed, None if it didn't."""
+        try:
+            process = await create_process(
+                *argv, stdout="pipe", stderr="pipe", start_new_session=NEW_SESSION
+            )
+            self._track_group(process.pid)
+            try:
+                _, stderr = await asyncio.wait_for(
+                    process.communicate(), timeout=self.default_command_timeout
+                )
+            finally:
+                await _kill_process_group(process)
+        except TimeoutError:
+            return f"timed out after {self.default_command_timeout} seconds"
+        except Exception as e:  # noqa: BLE001
+            return str(e)
+        if process.returncode:
+            return _decode(stderr).strip() or f"exit code {process.returncode}"
+        return None
+
+    async def _install_own_packages(self, pip_install: list[str]) -> None:
+        """Install the dependencies where only the processes of this environment find them.
+
+        Raises:
+            DependencyError: If that fails and a dependency isn't installed in any version
+        """
+        from exxec.pep723 import DependencyError, missing_dependencies
+
+        assert self.executable
+        self._packages_dir = tempfile.TemporaryDirectory(
+            prefix="exxec-packages-", ignore_cleanup_errors=True
+        )
+        options = ["--target", self._packages_dir.name, *self.dependencies]
+        error = await self._run_installer([*pip_install, "--no-compile", *options])
+        # Virtual environments made by uv have no pip
+        if error and "No module named pip" in error and (uv := shutil.which("uv")):
+            uv_install = [uv, "pip", "install", "--python", self.executable]
+            error = await self._run_installer([*uv_install, *options])
+        if error is None:
+            return
+        await self._remove_packages()
+        if absent := missing_dependencies(self.dependencies, any_version=True):
+            msg = f"Installing {', '.join(absent)} failed: {error}"
+            raise DependencyError(msg)
+        # The code might still work with the versions the host program has
+        logger.warning("Installing %s failed: %s", self.dependencies, error)
+
+    async def _remove_packages(self) -> None:
+        packages_dir, self._packages_dir = self._packages_dir, None
+        if packages_dir is not None:
+            await asyncio.to_thread(packages_dir.cleanup)
+
+    def get_env(self) -> dict[str, str] | None:
+        """Environment variables of the processes, with the packages installed for them."""
+        env = super().get_env()
+        if self._packages_dir is None:
+            return env
+        env = dict(os.environ) if env is None else env
+        packages = self._packages_dir.name
+        python_path = [packages, *filter(None, [env.get("PYTHONPATH")])]
+        path = [os.path.join(packages, "bin"), env.get("PATH", os.defpath)]  # noqa: PTH118
+        return {**env, "PYTHONPATH": os.pathsep.join(python_path), "PATH": os.pathsep.join(path)}
 
     async def _close_sandbox(
         self,
@@ -250,13 +306,16 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
         must be hung up, since an interactive shell ignores TERM and passes only a hangup
         on to its background jobs (which are in process groups of their own).
         """
-        # All at once: the grace periods run in parallel, not one after another.
-        processes, self._processes = list(self._processes), set()
-        await asyncio.gather(*(_kill_process_group(p, grace=5.0) for p in processes))
-        # Including the groups of commands that already finished: their background
-        # children would otherwise outlive the environment.
-        await _kill_process_groups(self._process_groups, grace=5.0)
-        self._process_groups.clear()
+        try:
+            # All at once: the grace periods run in parallel, not one after another.
+            processes, self._processes = list(self._processes), set()
+            await asyncio.gather(*(_kill_process_group(p, grace=5.0) for p in processes))
+            # Including the groups of commands that already finished: their background
+            # children would otherwise outlive the environment.
+            await _kill_process_groups(self._process_groups, grace=5.0)
+            self._process_groups.clear()
+        finally:
+            await self._remove_packages()
 
     def _track_group(self, pid: int) -> None:
         """Remember the process group a new session leader `pid` heads.
@@ -445,7 +504,8 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
         """Create the environment that runs a PEP 723 script.
 
         Dependencies are only installed for isolated code. So a script with dependencies
-        that this process doesn't have runs isolated, unless the caller decides on it.
+        that this process doesn't have runs isolated, unless the caller decides on it: with
+        this process's interpreter and variables, and packages of its own on top.
         """
         from exxec.pep723 import missing_dependencies
 
@@ -453,7 +513,12 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
         if env.isolated or not (missing := missing_dependencies(metadata.dependencies)):
             return env
         if "isolated" not in kwargs:
-            return super()._for_script(metadata, isolated=True, **kwargs)
+            if env.language == "python":
+                kwargs["executable"] = env.executable or host_python()
+            kwargs.setdefault("inherit_env", True)
+            env = super()._for_script(metadata, isolated=True, **kwargs)
+            env._own_packages = True
+            return env
         logger.warning("Not installed, since the script doesn't run isolated: %s", missing)
         return env
 
