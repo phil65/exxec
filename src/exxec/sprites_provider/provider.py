@@ -108,6 +108,7 @@ class SpritesExecutionEnvironment(ExecutionEnvironment):
         self.keep_alive = keep_alive
         self.language: Language = language
         self.token = token
+        self._resolved_token = token or ""
         self.base_url = base_url
         self.ram_mb = ram_mb
         self.cpus = cpus
@@ -140,9 +141,9 @@ class SpritesExecutionEnvironment(ExecutionEnvironment):
 
         await super().__aenter__()
         async with self._cleanup_on_error():
-            token = self.token or os.environ.get("SPRITES_TOKEN", "")
+            self._resolved_token = self.token or os.environ.get("SPRITES_TOKEN", "")
             self.sprites_client = SpritesClient(
-                token=token,
+                token=self._resolved_token,
                 base_url=self.base_url,
                 timeout=self.timeout,
             )
@@ -234,10 +235,9 @@ class SpritesExecutionEnvironment(ExecutionEnvironment):
 
         self._ensure_initialized()
         assert self.name is not None
-        token = self.token or ""
         return SpritesFS(
             sprite_name=self.name,
-            token=token,
+            token=self._resolved_token,
             base_url=self.base_url,
         )
 

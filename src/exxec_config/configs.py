@@ -337,10 +337,8 @@ class BeamExecutionEnvironmentConfig(BaseExecutionEnvironmentConfig):
 
     type: Literal["beam"] = Field("beam", init=False)
 
-    cpu: float | str = Field(
+    cpu: Annotated[float, Field(ge=0.1, le=64.0)] | str = Field(
         default=1.0,
-        ge=0.1,
-        le=64.0,
         title="CPU Cores",
         examples=[0.5, 1.0, 2.0, "1500m"],
     )
