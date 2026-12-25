@@ -8,7 +8,12 @@ from typing import TYPE_CHECKING, Self
 import uuid
 
 from exxec.base import ExecutionEnvironment
-from exxec.command_line import build_remote_command_line, with_timeout
+from exxec.command_line import (
+    TIMEOUT_EXIT_CODE,
+    build_remote_command_line,
+    hit_timeout,
+    with_timeout,
+)
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
 from exxec.exceptions import NotInitializedError
 from exxec.log import get_logger
@@ -265,15 +270,14 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
             execution = await sandbox.shell(full_command)
             stdout = execution.stdout_text
             stderr = execution.stderr_text
-            # Exit code 124 indicates timeout
-            if execution.exit_code == 124:  # noqa: PLR2004
+            if hit_timeout(execution.exit_code, effective_timeout, time.time() - start_time):
                 return ExecutionResult(
                     result=None,
                     duration=time.time() - start_time,
                     success=False,
                     error=f"Command timed out after {effective_timeout} seconds",
                     error_type="TimeoutError",
-                    exit_code=124,
+                    exit_code=TIMEOUT_EXIT_CODE,
                     stdout=stdout,
                     stderr=stderr,
                 )
