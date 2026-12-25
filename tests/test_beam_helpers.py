@@ -65,3 +65,123 @@ async def test_stream_code_failure_exit_code():
     events = [e async for e in env.stream_code("raise SystemExit(3)")]
     assert isinstance(events[-1], ProcessErrorEvent)
     assert events[-1].exit_code == 3  # noqa: PLR2004
+
+
+async def test_python_execute_and_stream_pass_cwd_and_env():
+    from beam import SandboxProcessResponse
+
+    calls: list[dict[str, object]] = []
+
+    def run_code(code: str, blocking: bool = True, **kwargs: object) -> object:
+        calls.append({"code": code, "blocking": blocking, **kwargs})
+        if blocking:
+            return SandboxProcessResponse.from_output(
+                pid=1,
+                exit_code=0,
+                stdout='\n__RESULT__ {"result": 42, "success": true}\n',
+                stderr="",
+            )
+        return FakeProcess(['hi\n\n__RESULT__ {"result": 42, "success": true}\n'], exit_code=0)
+
+    env = BeamExecutionEnvironment(cwd="/app", env_vars={"FOO": "bar"})
+    env.instance = SimpleNamespace(ok=True, process=SimpleNamespace(run_code=run_code))  # type: ignore[assignment]
+
+    res = await env.execute("_result = 42")
+    assert res.success, res.error
+    assert res.result == 42  # noqa: PLR2004
+    assert calls[0]["cwd"] == "/app"
+    assert calls[0]["env"] == {"FOO": "bar"}
+
+    events = [e async for e in env.stream_code("print('hi')")]
+    assert isinstance(events[-1], ProcessCompletedEvent)
+    assert calls[1]["cwd"] == "/app"
+    assert calls[1]["env"] == {"FOO": "bar"}
+
+
+@pytest.mark.parametrize(
+    ("language", "expected_cmd", "expected_ext"),
+    [
+        ("javascript", ("node",), ".js"),
+        ("typescript", ("npx", "--yes", "tsx"), ".ts"),
+    ],
+)
+async def test_js_ts_execute_and_stream_use_node_or_tsx_not_run_code(
+    language: str, expected_cmd: tuple[str, ...], expected_ext: str
+):
+    written: dict[str, str] = {}
+    deleted: list[str] = []
+    exec_calls: list[tuple[tuple[str, ...], dict[str, object]]] = []
+
+    class FakeFs:
+        def write_text(self, path: str, content: str) -> None:
+            written[path] = content
+
+        def delete_file(self, path: str) -> None:
+            deleted.append(path)
+
+    class FakeProcessManager:
+        def run_code(self, *_args: object, **_kwargs: object) -> object:
+            msg = "run_code only runs python3 -c and must not be used for JS/TS"
+            raise AssertionError(msg)
+
+        def exec(self, *args: str, **kwargs: object) -> FakeProcess:
+            exec_calls.append((args, kwargs))
+            return FakeProcess(
+                ["hello\n", '\n__RESULT__ {"result": 9, "success": true}\n'], exit_code=0
+            )
+
+    env = BeamExecutionEnvironment(
+        language=language,  # type: ignore[arg-type]
+        cwd="/app",
+        env_vars={"K": "V"},
+    )
+    env.instance = SimpleNamespace(ok=True, fs=FakeFs(), process=FakeProcessManager())  # type: ignore[assignment]
+
+    res = await env.execute("const _result = 9;")
+    assert res.success, res.error
+    assert res.result == 9  # noqa: PLR2004
+    assert res.stdout == "hello\n"
+    args, kwargs = exec_calls[0]
+    assert args[:-1] == expected_cmd
+    assert args[-1].endswith(expected_ext)
+    assert kwargs["cwd"] == "/app"
+    assert kwargs["env"] == {"K": "V"}
+    assert "executeMain" in written[args[-1]]
+    assert args[-1] in deleted
+
+    events = [e async for e in env.stream_code("console.log('hello');")]
+    assert "".join(e.data for e in events if isinstance(e, OutputEvent)) == "hello\n"
+    assert isinstance(events[-1], ProcessCompletedEvent)
+    stream_args, stream_kwargs = exec_calls[1]
+    assert stream_args[:-1] == expected_cmd
+    assert stream_args[-1].endswith(expected_ext)
+    assert stream_kwargs["cwd"] == "/app"
+    assert stream_kwargs["env"] == {"K": "V"}
+    assert stream_args[-1] in deleted
+
+
+async def test_execute_command_kills_process_on_timeout():
+    import threading
+
+    killed = threading.Event()
+
+    class HangingProcess(FakeProcess):
+        def __init__(self) -> None:
+            super().__init__([], exit_code=0)
+
+        def wait(self, timeout: float | None = None) -> int:
+            killed.wait(timeout=5.0)
+            return -9
+
+        def kill(self) -> None:
+            killed.set()
+
+    proc = HangingProcess()
+    env = BeamExecutionEnvironment()
+    env.instance = SimpleNamespace(  # type: ignore[assignment]
+        ok=True, process=SimpleNamespace(exec=lambda *_a, **_kw: proc)
+    )
+    result = await env.execute_command("sleep 60", timeout=0.05)
+    assert result.success is False
+    assert result.error_type == "TimeoutError"
+    assert killed.is_set()
