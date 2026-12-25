@@ -181,6 +181,7 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
     def get_fs(self) -> SharedDirFileSystem:
         """Return a filesystem for the shared host directory (the container's /workspace).
 
+        `/workspace/x` and `/x` are the same file in it; the rest of the container isn't there.
         Symlinks the container put there are not followed out of the directory.
         """
         from upathtools.filesystems import AsyncLocalFileSystem
@@ -190,7 +191,9 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
         if not self.host_workdir:
             msg = "Docker environment not started"
             raise RuntimeError(msg)
-        return SharedDirFileSystem(path=self.host_workdir, fs=AsyncLocalFileSystem())
+        return SharedDirFileSystem(
+            path=self.host_workdir, fs=AsyncLocalFileSystem(), mount=WORKSPACE
+        )
 
     def _resolve_path(self, path: str) -> str:
         if posixpath.isabs(path) or self._work_dir == WORKSPACE:
