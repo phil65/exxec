@@ -12,8 +12,10 @@ from exxec.exceptions import NotInitializedError
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
 from exxec.parse_output import (
+    TYPESCRIPT_COMMAND,
     get_script_path,
     hides_result_line,
+    npm_install_command,
     parse_output,
     strip_result_line,
     wrap_code,
@@ -153,16 +155,17 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
             )
             self.sandbox = await self._create_operation.__aenter__()
 
-            # Install Python dependencies if specified
-            if self.dependencies and self.language == "python":
+            if self.dependencies:  # Install dependencies if specified
+                program, args = "pip", ["install", *self.dependencies]
+                if self.language != "python":
+                    program, args = "sh", ["-c", npm_install_command(self.dependencies)]
                 try:
-                    args = ["install", *self.dependencies]
-                    install_result = await self.sandbox.run_command("pip", args)
+                    install_result = await self.sandbox.run_command(program, args)
                     if install_result.returncode != 0:
                         output = (install_result.stderr or install_result.stdout or b"").decode(
                             errors="replace"
                         )
-                        logger.warning("pip %s failed: %s", " ".join(args), output)
+                        logger.warning("%s %s failed: %s", program, " ".join(args), output)
                 except Exception:
                     logger.warning(
                         "Failed to install Vercel dependencies %s", self.dependencies, exc_info=True
@@ -435,7 +438,8 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
             case "javascript":
                 return ("node", [script_path])
             case "typescript":
-                return ("npx", ["ts-node", script_path])
+                program, *args = TYPESCRIPT_COMMAND
+                return (program, [*args, script_path])
             case _:
                 return ("python3", [script_path])
 

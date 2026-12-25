@@ -10,8 +10,10 @@ from exxec.exceptions import NotInitializedError
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
 from exxec.parse_output import (
+    TYPESCRIPT_COMMAND,
     get_script_path,
     hides_result_line,
+    npm_install_command,
     parse_output,
     strip_result_line,
     wrap_code,
@@ -42,7 +44,7 @@ def _get_execution_command(language: Language, script_path: str) -> str:
         case "javascript":
             return f"node {script_path}"
         case "typescript":
-            return f"npx ts-node {script_path}"
+            return shlex.join([*TYPESCRIPT_COMMAND, script_path])
         case _:
             return f"python {script_path}"
 
@@ -153,9 +155,8 @@ class HopxExecutionEnvironment(ExecutionEnvironment):
                             shlex.join(["pip", "install", *self.dependencies])
                         )
                     case "javascript" | "typescript":
-                        await self.sandbox.commands.run(
-                            shlex.join(["npm", "install", *self.dependencies])
-                        )
+                        command = npm_install_command(self.dependencies)
+                        await self.sandbox.commands.run(shlex.join(["sh", "-c", command]))
 
         return self
 

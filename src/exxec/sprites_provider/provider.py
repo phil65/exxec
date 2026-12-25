@@ -10,8 +10,10 @@ from exxec.exceptions import NotInitializedError
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
 from exxec.parse_output import (
+    TYPESCRIPT_COMMAND,
     get_script_path,
     hides_result_line,
+    npm_install_command,
     parse_output,
     strip_result_line,
     wrap_code,
@@ -42,7 +44,7 @@ def _get_execution_command(language: Language, script_path: str) -> list[str]:
         case "javascript":
             return ["node", script_path]
         case "typescript":
-            return ["npx", "ts-node", script_path]
+            return [*TYPESCRIPT_COMMAND, script_path]
         case _:
             return ["python", script_path]
 
@@ -180,7 +182,8 @@ class SpritesExecutionEnvironment(ExecutionEnvironment):
                     case "python":
                         await self._run_command_async("pip", "install", *self.dependencies)
                     case "javascript" | "typescript":
-                        await self._run_command_async("npm", "install", *self.dependencies)
+                        command = npm_install_command(self.dependencies)
+                        await self._run_command_async("sh", "-c", command)
 
         return self
 

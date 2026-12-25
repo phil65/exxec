@@ -19,7 +19,13 @@ from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, 
 from exxec.local_provider.utils import StreamCapture, find_executable
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
-from exxec.parse_output import hides_result_line, parse_output, strip_result_line, wrap_code
+from exxec.parse_output import (
+    TYPESCRIPT_COMMAND,
+    hides_result_line,
+    parse_output,
+    strip_result_line,
+    wrap_code,
+)
 
 
 if TYPE_CHECKING:
@@ -155,7 +161,8 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
 
         Args:
             lifespan_handler: Async context manager for tool server (optional)
-            dependencies: List of Python packages to install via pip / npm
+            dependencies: Python packages to `pip install` in isolated mode (npm packages
+                are not installed)
             default_command_timeout: Default timeout for command execution in seconds.
                 If None, commands run without timeout unless explicitly specified.
             isolated: If True, run code in subprocess; if False, run in same process
@@ -219,6 +226,12 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
                 except Exception as e:  # noqa: BLE001
                     # Don't fail: the code might still work
                     logger.warning("Installing %s failed: %s", self.dependencies, e)
+            elif self.dependencies and self.language != "python":
+                # Not into the user's own project
+                logger.warning(
+                    "npm packages are not installed locally, the code has to find them: %s",
+                    self.dependencies,
+                )
         return self
 
     async def _close_sandbox(
@@ -410,11 +423,7 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
             case "javascript":
                 return [self.executable]
             case "typescript":
-                if shutil.which("ts-node"):
-                    return ["ts-node"]
-                if shutil.which("tsx"):
-                    return ["tsx"]
-                return ["npx", "ts-node"]
+                return ["tsx"] if shutil.which("tsx") else [*TYPESCRIPT_COMMAND]
             case _:
                 return [self.executable]
 
