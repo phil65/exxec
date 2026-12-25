@@ -218,6 +218,7 @@ async def test_execute_javascript_calls_main(ssh_server: int, tmp_path: Path):  
         cwd=str(tmp_path),
         language="javascript",
         known_hosts=None,
+        default_command_timeout=None,  # macOS has no `timeout`
     ) as js_env:
         res = await js_env.execute("async function main() { return 42; }")
         assert res.success, res.error
