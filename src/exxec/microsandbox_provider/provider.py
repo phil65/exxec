@@ -108,7 +108,7 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
             api_key: API key for authentication (uses MSB_API_KEY env var if None)
             memory: Memory limit in MiB
             cpus: Number of virtual CPUs
-            timeout: Sandbox start timeout in seconds
+            timeout: Sandbox lifetime (and startup timeout) in seconds
             language: Programming language to use
             image: OCI image (defaults to a slim image for the language)
             cwd: Working directory in the sandbox
@@ -158,13 +158,14 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
     async def __aenter__(self) -> Self:
         """Setup Microsandbox environment."""
         # Start tool server via base class
-        from microsandbox import Sandbox
+        from microsandbox import RemoteContext, Sandbox
 
         await super().__aenter__()
         async with self._cleanup_on_error():
             self._sandbox_name = f"{self.namespace}-{uuid.uuid4().hex[:12]}"
+            target = Sandbox.ctx(RemoteContext(api_key=self.api_key)) if self.api_key else Sandbox
             self.sandbox = await asyncio.wait_for(
-                Sandbox.create(
+                target.create(
                     self._sandbox_name,
                     image=self.image or DEFAULT_IMAGES.get(self.language, DEFAULT_IMAGES["python"]),
                     memory=self.memory,
@@ -173,6 +174,7 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
                     # Only the configured variables: the host environment is meaningless in the VM.
                     env=self.env_vars or None,
                     ephemeral=True,
+                    max_duration=self.timeout,
                 ),
                 timeout=self.timeout,
             )
