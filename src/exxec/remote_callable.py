@@ -63,6 +63,9 @@ function = resolve({module!r}, {attributes!r})
 """
 
 MAIN_MODULE_CODE = """
+import json
+import sys
+
 {imports}
 
 {source_code}

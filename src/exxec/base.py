@@ -490,7 +490,8 @@ class ExecutionEnvironment(ABC):
 
         Raises:
             ScriptError: If the script metadata is invalid or malformed
-            DependencyError: If the environment's Python doesn't match `requires-python`
+            DependencyError: If the environment's Python doesn't match `requires-python`, or
+                a local script needs a package that can't be installed
         """
         from exxec.pep723 import parse_script_metadata
 
@@ -514,7 +515,8 @@ class ExecutionEnvironment(ABC):
 
         Raises:
             ScriptError: If the script metadata is invalid or malformed
-            DependencyError: If the environment's Python doesn't match `requires-python`
+            DependencyError: If the environment's Python doesn't match `requires-python`, or
+                a local script needs a package that can't be installed
         """
         from exxec.pep723 import parse_script_metadata
 

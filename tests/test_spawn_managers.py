@@ -264,11 +264,11 @@ async def _wait_for_output(
 def _alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
+        if sys.platform != "linux":
+            return True
+        return " Z " not in Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+    except ProcessLookupError, FileNotFoundError:  # it can end while the file is read
         return False
-    return not Path(f"/proc/{pid}/stat").exists() or " Z " not in Path(
-        f"/proc/{pid}/stat"
-    ).read_text(encoding="utf-8")
 
 
 @posix_only

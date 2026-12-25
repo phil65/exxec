@@ -213,7 +213,7 @@ def hides_result_line[**P](
 
 
 PYTHON_RUNNER = """\
-import ast, asyncio, functools, inspect, json, linecache, traceback
+import ast, asyncio, contextlib, functools, inspect, json, linecache, traceback
 
 TRACK = "_exxec_track_main"
 
@@ -244,18 +244,33 @@ class Run:
             self.namespace.pop(TRACK, None)
 
     def track(self, function):
-        call = self.main_call
+        call, names = self.main_call, self.namespace
         if not inspect.isfunction(function):
             return function
+
+        @contextlib.contextmanager
+        def running():
+            # A main() that calls itself takes one frame per level, not two
+            direct = names.get("main") is main
+            if direct:
+                names["main"] = function
+            try:
+                yield
+            finally:
+                if direct and names.get("main") is function:
+                    names["main"] = main
+
         if inspect.iscoroutinefunction(function):
             async def main(*args, **kwargs):
                 call["result"] = None
-                call["result"] = result = await function(*args, **kwargs)
+                with running():
+                    call["result"] = result = await function(*args, **kwargs)
                 return result
         else:
             def main(*args, **kwargs):
                 call["result"] = None
-                call["result"] = result = function(*args, **kwargs)
+                with running():
+                    call["result"] = result = function(*args, **kwargs)
                 return result
         return functools.wraps(function)(main)
 
@@ -390,6 +405,56 @@ not have. ts-node also crashes with TypeScript 7, which `npm i ts-node` brings a
 """
 
 
+_JS_TEXT = re.compile(
+    r"""//[^\n]*|/\*.*?\*/|`(?:\\.|[^`\\])*`|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"
+    |(?<=[(=,:!&|?;\[{}\n])\ ?/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/""",
+    re.DOTALL | re.VERBOSE,
+)
+_JS_BLOCK = re.compile(r"\b(?:if|for|while|switch|catch)\b[^()]*\(")
+_JS_FUNCTION = re.compile(r"(?:=>|\)\s*(?::[^=;]*)?|\bclass\b[^;]*)\s*$")
+
+
+def has_top_level_await(code: str) -> bool:
+    """Whether JavaScript or TypeScript code waits outside of functions.
+
+    That makes it a module. This is a guess by the braces, not a parser.
+    """
+
+    def without_text(match: re.Match[str]) -> str:
+        is_template = match[0].startswith("`") and re.search(r"\$\{[^}]*\bawait\b", match[0])
+        return " await " if is_template else " "
+
+    code = _JS_TEXT.sub(without_text, code)
+    code = re.sub(r"<\s*\{[^{}]*\}[^<>;{}]*>", " ", code)  # types: `Promise<{ name: string }>`
+    in_function = [False]  # for each open brace
+    previous, start = "", 0
+    for token in re.finditer(r"[{}]|(?<![.\w$])await\b(?!\s*:)", code):
+        before = code[start : token.start()]
+        match token[0]:
+            case "await":
+                if not in_function[-1] and not re.search(r"=>\s*[^;\n]*$", before):
+                    return True
+                continue
+            case "}":
+                in_function = in_function[:-1] or [False]
+            case _:
+                in_function.append(in_function[-1] or _opens_function(before, previous))
+        previous, start = token[0], token.end()
+    return False
+
+
+def _opens_function(before: str, previous_brace: str) -> bool:
+    """Whether a brace starts a function or class, judging by the text since the last one."""
+    # `if (...) {`: only the one parenthesis is closed
+    blocks = [before[match.end() :] for match in _JS_BLOCK.finditer(before)]
+    if blocks and blocks[-1].count(")") == blocks[-1].count("(") + 1:
+        return False
+    # After an object as return type: `(): { name: string } {`
+    if previous_brace == "}" and not before.strip(" "):
+        return True
+    return _JS_FUNCTION.search(before) is not None
+
+
 def wrap_typescript_code(code: str) -> str:
     """Wrap TypeScript code for execution (see `TYPESCRIPT_COMMAND`)."""
     return f"""
@@ -478,15 +543,20 @@ def npm_install_command(dependencies: list[str], script_dir: str = SCRIPT_DIR) -
 
     Node looks for packages from the directory of the script upwards. They are installed
     in the current directory, where commands find them, and a link makes them visible to
-    the scripts of `get_script_path()`.
+    the scripts of `get_script_path()`. If packages of the image are in the link's place,
+    these ones are installed there as well.
 
     Args:
         dependencies: Packages to install
         script_dir: Directory of the scripts
     """
     install = shlex.join(["npm", "install", *dependencies])
-    target = shlex.quote(f"{script_dir}/node_modules")
-    return f'{install} && {{ [ "$(npm root)" -ef {target} ] || ln -sfn "$(npm root)" {target}; }}'
+    directory, target = shlex.quote(script_dir), shlex.quote(f"{script_dir}/node_modules")
+    return (
+        f'{install} && if [ "$(npm root)" -ef {target} ]; then :; '
+        f"elif [ -d {target} ] && [ ! -L {target} ]; then (cd {directory} && {install}); "
+        f'else ln -sfn "$(npm root)" {target}; fi'
+    )
 
 
 def wrap_command(command: str) -> str:

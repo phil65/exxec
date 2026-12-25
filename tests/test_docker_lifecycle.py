@@ -192,3 +192,22 @@ async def test_relative_file_paths_refer_to_the_configured_directory(fake_contai
     async with DockerExecutionEnvironment(cwd="/srv/app") as env:
         with pytest.raises(ValueError, match="only /workspace is shared"):
             await env.set_file_content("data.txt", "x")
+
+
+@pytest.mark.parametrize("cwd", [None, "app", "/srv/app"])
+async def test_files_have_the_paths_they_have_in_the_container(fake_container, cwd):
+    async with DockerExecutionEnvironment(cwd=cwd) as env:
+        workdir = Path(env.host_workdir or "")
+        await env.set_file_content("/workspace/data.txt", "x")
+        assert (workdir / "data.txt").read_text() == "x"
+        for path in ("/workspace/data.txt", "/data.txt"):
+            assert await env.get_file_content(path) == b"x"
+        fs = env.get_fs()
+        assert await fs._ls("/workspace", detail=False) == ["data.txt"]
+        assert await fs._cat_file("/workspace/data.txt") == b"x"
+        (workdir / "workspace").mkdir()
+        (workdir / "workspaces").mkdir()
+        await env.set_file_content("/workspaces/a.txt", "x")
+        assert (workdir / "workspaces" / "a.txt").exists()
+        with pytest.raises((PermissionError, ValueError)):
+            await env.get_file_content("/workspace/../data.txt")

@@ -177,8 +177,10 @@ async with config.get_provider() as env:
 runs inside a fresh environment, with dependencies inferred from its module.
 `ExecutionEnvironment.execute_script()` runs a script with PEP 723 inline metadata and installs
 its declared dependencies. A local script with dependencies that the host program doesn't have
-runs in a separate interpreter (`isolated=True`). A Python that doesn't match `requires-python`
-raises `DependencyError`.
+runs in a separate process, which finds them in a temporary directory; the program's own packages
+stay as they are. (With an explicit `isolated=True` they are installed into the `python3` on
+`PATH`, as `dependencies` always are.) `DependencyError` is raised for a Python that doesn't match
+`requires-python`, and for a package that can't be installed locally.
 
 ## Documentation
 

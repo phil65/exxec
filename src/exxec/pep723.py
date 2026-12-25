@@ -101,27 +101,48 @@ def parse_script_metadata(content: str) -> ScriptMetadata:
         raise ScriptError(msg) from exc
 
 
-def missing_dependencies(dependencies: list[str]) -> list[str]:
+def missing_dependencies(dependencies: list[str], *, any_version: bool = False) -> list[str]:
     """Return the dependencies that aren't installed in this process's interpreter.
 
     Args:
         dependencies: PEP 508 requirements; what can't be parsed counts as missing
+        any_version: Only look for the packages, not for their version and extras
     """
     from importlib import metadata
 
     from packaging.requirements import InvalidRequirement, Requirement
 
-    def is_installed(dependency: str) -> bool:
+    checked: set[str] = set()  # extras can refer to each other
+
+    def is_installed(dependency: str, extra: str = "") -> bool:
         try:
             requirement = Requirement(dependency)
-            if requirement.marker is not None and not requirement.marker.evaluate():
+            marker = requirement.marker
+            if marker is not None and not marker.evaluate({"extra": extra}):
                 return True  # not needed here
-            version = metadata.version(requirement.name)
+            distribution = metadata.distribution(requirement.name)
         except InvalidRequirement, metadata.PackageNotFoundError:
             return False
-        return requirement.specifier.contains(version, prereleases=True)
+        if any_version:
+            return True
+        if not requirement.specifier.contains(distribution.version, prereleases=True):
+            return False
+        for name in requirement.extras:
+            if (key := f"{requirement.name}[{name}]".lower()) in checked:
+                continue
+            checked.add(key)
+            # What the package needs without the extra is there with the package
+            needed = [line for line in distribution.requires or [] if "extra" in line]
+            if not all(is_installed(line, name) for line in needed):
+                return False
+        return True
 
-    return [dependency for dependency in dependencies if not is_installed(dependency)]
+    missing = []
+    for dependency in dependencies:
+        checked.clear()
+        if not is_installed(dependency):
+            missing.append(dependency)
+    return missing
 
 
 def check_python_version(

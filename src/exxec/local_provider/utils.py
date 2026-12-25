@@ -3,7 +3,9 @@
 import asyncio
 import contextlib
 import io
+from pathlib import Path
 import shutil
+import sys
 import threading
 from typing import TYPE_CHECKING, TextIO
 
@@ -63,6 +65,17 @@ class StreamCapture(io.StringIO):
     def flush(self) -> None:
         """Flush the stream."""
         return self.original_stream.flush()
+
+
+def host_python() -> str:
+    """Return the interpreter that runs this program.
+
+    A program that isn't started by one (frozen or embedded) gets the one on `PATH`.
+    """
+    executable = Path(sys.executable or "")
+    if executable.name.lower().startswith("python") and not getattr(sys, "frozen", False):
+        return sys.executable
+    return find_executable("python")
 
 
 def find_executable(language: Language) -> str:
