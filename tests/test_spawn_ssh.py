@@ -477,3 +477,60 @@ async def test_kill_bounds_wait_closed_when_channel_stays_open() -> None:
         async with handle:
             code = await handle.kill(grace=0.1)
     assert code == 137  # noqa: PLR2004
+
+
+async def test_program_gets_each_signal_once(ssh_env: SshExecutionEnvironment) -> None:
+    """Also if the program goes on: many break off their cleanup at a second signal."""
+    script = (
+        "import signal, time\n"
+        "signal.signal(signal.SIGTERM, lambda *_: print('got it', flush=True))\n"
+        "print('ready', flush=True)\n"
+        "end = time.monotonic() + 1.5\n"
+        "while time.monotonic() < end: time.sleep(0.05)\n"
+    )
+    async with await ssh_env.spawn(PY, ["-c", script]) as handle:
+        output = b""
+        async for chunk in handle.output():
+            if b"ready" in chunk:
+                await handle.send_signal("TERM")
+            output += chunk
+        assert output.count(b"got it") == 1
+        assert await handle.wait() == 0
+
+
+async def test_kill_ends_if_something_keeps_the_channel_open() -> None:
+    """The command has ended, but e.g. a server it started still has its output."""
+    from exxec.ssh_provider.process_handle import SshProcessHandle
+
+    class EndedProcess:
+        exit_signal = None
+        exit_status = 3
+
+        def send_signal(self, _sig: str) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+        async def wait_closed(self) -> None:
+            await asyncio.Event().wait()
+
+    handle = SshProcessHandle(EndedProcess(), size=None)  # type: ignore[arg-type]
+    async with asyncio.timeout(4.0):
+        assert await handle.kill() == 3  # noqa: PLR2004
+        await handle.aclose()
+
+
+async def test_shell_without_a_pid_variable() -> None:
+    """The command must also start in fish, which refuses a line that has `$$`."""
+    from exxec.ssh_provider.process_handle import SshProcessHandle
+
+    lines: list[str] = []
+
+    class Connection:
+        async def create_process(self, command: str, **_kwargs: object) -> object:
+            lines.append(command)
+            return object()
+
+    await SshProcessHandle.start(Connection(), "exec true", size=None)  # type: ignore[arg-type]
+    assert "$$" not in lines[0]

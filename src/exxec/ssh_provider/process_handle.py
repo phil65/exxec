@@ -5,11 +5,12 @@ Each spawned process is its own SSH session channel:
 - PTY processes request a terminal (`term_type` / `term_size`); resizes are sent as
   SSH window-change requests.
 - Pipe processes redirect stderr into stdout on the channel.
-- Signals are sent as SSH signal requests (supported by OpenSSH >= 7.9). Because
-  servers may refuse them (e.g. OpenSSH root logins or forced commands), the remote
-  shell records its PID in a pidfile so `send_signal()` can fall back to `kill` over
-  a second session. For KILL, the channel is also closed and `wait_closed()` is
-  bounded so callers never hang if the server keeps the channel open.
+- The remote shell records its PID in a pidfile, and `send_signal()` runs `kill` over a
+  second session. Servers may refuse SSH signal requests without an answer (e.g. OpenSSH
+  for root logins or forced commands), so these are only used if that `kill` fails. Never
+  both: many programs break off their cleanup at a second signal.
+- For KILL, the channel is also closed and `wait_closed()` is bounded so callers never
+  hang if the server keeps the channel open.
 """
 
 import asyncio
@@ -19,7 +20,12 @@ import time
 from typing import TYPE_CHECKING, Any
 import uuid
 
-from exxec.process_handle import ProcessHandle, ProcessHandleError, signal_exit_code
+from exxec.process_handle import (
+    DEFAULT_KILL_GRACE,
+    ProcessHandle,
+    ProcessHandleError,
+    signal_exit_code,
+)
 
 
 if TYPE_CHECKING:
@@ -34,7 +40,6 @@ if TYPE_CHECKING:
 READ_CHUNK_SIZE = 65536
 EOT = b"\x04"
 _PIDFILE_WAIT_SECONDS = 1.0
-_SIGNAL_CHECK_SECONDS = 0.05
 _FORCE_CLOSE_WAIT_SECONDS = 0.5
 _HELPER_TIMEOUT = 5.0
 
@@ -91,7 +96,9 @@ class SshProcessHandle(ProcessHandle):
         import asyncssh
 
         pidfile = f"/tmp/.exxec-{uuid.uuid4().hex}.pid"
-        wrapped = f"echo $$ > {shlex.quote(pidfile)}; {command_line}"
+        # `$PPID` of a `sh`: the login shell may not know `$$` (fish)
+        record_pid = shlex.join(["sh", "-c", 'echo $PPID > "$0"', pidfile])
+        wrapped = f"{record_pid} 2>/dev/null; {command_line}"
         if size is not None:
             process = await connection.create_process(
                 wrapped,
@@ -127,22 +134,24 @@ class SshProcessHandle(ProcessHandle):
             with contextlib.suppress(BrokenPipeError, OSError):
                 self._process.stdin.write_eof()
 
-    async def _has_exited(self) -> bool:
-        return (
-            self._returncode is not None
-            or self._process.exit_status is not None
-            or self._process.exit_signal is not None
-        )
+    def _exit_reported(self) -> bool:
+        """Whether the server has reported the exit.
 
-    async def _exited_within(self, seconds: float) -> bool:
-        if await self._has_exited():
-            return True
-        try:
-            await asyncio.wait_for(self._process.wait_closed(), timeout=seconds)
-        except TimeoutError:
-            return await self._has_exited()
-        else:
-            return True
+        That isn't the end of the channel: what the command left running may keep it open.
+        """
+        return self._process.exit_status is not None or self._process.exit_signal is not None
+
+    async def kill(self, *, grace: float = DEFAULT_KILL_GRACE, signal: SignalName = "TERM") -> int:
+        """Terminate the process, see `ProcessHandle.kill()`."""
+        if self._returncode is None and self._exit_reported():
+            # Nothing left to signal, but `wait()` would wait for the channel's end
+            self._force_close()
+        return await super().kill(grace=grace, signal=signal)
+
+    def _force_close(self) -> None:
+        self._force_closed = True
+        self._process.close()
+        self._force_closed_event.set()
 
     async def _run_helper(self, command: str) -> str:
         """Run a short helper command on the SSH connection and return its stdout."""
@@ -170,15 +179,19 @@ class SshProcessHandle(ProcessHandle):
                 if content.isdigit():
                     self.pid = int(content)
                     return self.pid
-            if time.monotonic() >= deadline or await self._has_exited():
+            if time.monotonic() >= deadline or self._exit_reported():
                 return None
             await asyncio.sleep(0.05)
 
-    async def _signal_via_pidfile(self, sig: SignalName) -> None:
-        """Send a signal via a helper SSH session using the recorded PID."""
+    async def _signal_via_pidfile(self, sig: SignalName) -> bool:
+        """Send a signal via a helper SSH session using the recorded PID.
+
+        Returns:
+            Whether a process got the signal
+        """
         pid = await self._read_pid()
         if pid is None:
-            return
+            return False
         # Signal the process group first; if the remote shell is not a process group
         # leader (e.g. non-PTY OpenSSH sessions), signal the PID and its descendants.
         awk_descendants = (
@@ -187,26 +200,25 @@ class SshProcessHandle(ProcessHandle):
             'for(i=1;i<=n;i++)if(a[i]!="")q[++t]=a[i]}}\''
         )
         script = (
-            f"kill -s {sig} -- -{pid} 2>/dev/null || {{"
+            f"kill -s {sig} -- -{pid} 2>/dev/null && echo sent || {{"
             f" pids=$(ps -eo pid=,ppid= 2>/dev/null | awk -v r={pid} {awk_descendants});"
-            f" kill -s {sig} ${{pids:-{pid}}} 2>/dev/null; }}; true"
+            f" for p in ${{pids:-{pid}}}; do kill -s {sig} $p 2>/dev/null && echo sent; done; }}"
         )
-        with contextlib.suppress(Exception):
-            await self._run_helper(script)
+        try:
+            return "sent" in await self._run_helper(shlex.join(["sh", "-c", script]))
+        except Exception:  # noqa: BLE001
+            return False
 
     async def send_signal(self, sig: SignalName) -> None:
         if self._returncode is not None or self._force_closed:
             return
-        with contextlib.suppress(OSError):
-            self._process.send_signal(sig)
-        if not await self._exited_within(_SIGNAL_CHECK_SECONDS):
-            await self._signal_via_pidfile(sig)
+        if not self._exit_reported() and not await self._signal_via_pidfile(sig):
+            with contextlib.suppress(OSError):
+                self._process.send_signal(sig)
         if sig == "KILL":
             # Not every server honours signal requests or permits a helper kill;
             # closing the channel hangs up PTY sessions and unblocks wait().
-            self._force_closed = True
-            self._process.close()
-            self._force_closed_event.set()
+            self._force_close()
 
     async def _wait(self) -> int:
         wait_task = asyncio.create_task(self._process.wait_closed())
