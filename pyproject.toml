@@ -78,7 +78,7 @@ microsandbox = ["microsandbox>=0.6.9"]
 modal = ["modal>=1.4.0", "websockets>=15.0.0"]  # 1.4: sandbox.filesystem
 sprites = ["sprites-py>=0.5.1"]
 ssh = ["asyncssh>=2.21", "sshfs>=2026.8.0"]
-vercel = ["vercel>=0.12.2", "anyio>=4.0"]  # 0.12.2: create_command
+vercel = ["vercel>=0.13.0", "anyio>=4.0"]  # 0.13: vercel-sandbox 1.x (output as bytes)
 vt = [
   # libghostty-vt wheels exist for macOS and manylinux only
   "pyghostty>=0.1.4; sys_platform != 'win32'",
