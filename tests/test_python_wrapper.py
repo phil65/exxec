@@ -154,3 +154,28 @@ async def test_execute_script_with_a_main_guard() -> None:
     result = await LocalExecutionEnvironment.execute_script(script, isolated=True)
     assert result.success, result.error
     assert (result.stdout or "").split() == ["ran"]
+
+
+@pytest.mark.parametrize("isolated", [True, False])
+@pytest.mark.parametrize(("prefix", "wait"), [("", ""), ("async ", "await ")])
+async def test_main_that_calls_itself_takes_one_frame_per_level(
+    prefix: str, wait: str, isolated: bool
+) -> None:
+    code = f"{prefix}def main(level=600):\n    return level and {wait}main(level - 1)\n"
+    async with LocalExecutionEnvironment(isolated=isolated, executable=sys.executable) as env:
+        for _ in range(2):
+            result = await env.execute(code)
+            assert result.success, result.error
+            assert result.result == 0
+
+
+def test_function_that_replaces_main(tmp_path: Path) -> None:
+    code = (
+        "def main():\n"
+        "    global main\n"
+        "    main = lambda: 'replaced'\n"
+        "    return 'first'\n\n"
+        "first = main()\n"
+        "print(first, main())"
+    )
+    assert run(code, tmp_path) == ("first", None, "first replaced\n")

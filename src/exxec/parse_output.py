@@ -213,7 +213,7 @@ def hides_result_line[**P](
 
 
 PYTHON_RUNNER = """\
-import ast, asyncio, functools, inspect, json, linecache, traceback
+import ast, asyncio, contextlib, functools, inspect, json, linecache, traceback
 
 TRACK = "_exxec_track_main"
 
@@ -244,18 +244,33 @@ class Run:
             self.namespace.pop(TRACK, None)
 
     def track(self, function):
-        call = self.main_call
+        call, names = self.main_call, self.namespace
         if not inspect.isfunction(function):
             return function
+
+        @contextlib.contextmanager
+        def running():
+            # A main() that calls itself takes one frame per level, not two
+            direct = names.get("main") is main
+            if direct:
+                names["main"] = function
+            try:
+                yield
+            finally:
+                if direct and names.get("main") is function:
+                    names["main"] = main
+
         if inspect.iscoroutinefunction(function):
             async def main(*args, **kwargs):
                 call["result"] = None
-                call["result"] = result = await function(*args, **kwargs)
+                with running():
+                    call["result"] = result = await function(*args, **kwargs)
                 return result
         else:
             def main(*args, **kwargs):
                 call["result"] = None
-                call["result"] = result = function(*args, **kwargs)
+                with running():
+                    call["result"] = result = function(*args, **kwargs)
                 return result
         return functools.wraps(function)(main)
 
