@@ -13,7 +13,7 @@ code = ["src/exxec/beam_provider/"]
 name = "Daytona SDK"
 type = "pypi"
 package = "daytona"
-pin = "2.11.0"
+pin = "2.19.0"
 url = "https://www.daytona.io/docs/"
 code = ["src/exxec/daytona_provider/"]
 
@@ -21,7 +21,7 @@ code = ["src/exxec/daytona_provider/"]
 name = "E2B SDK"
 type = "pypi"
 package = "e2b"
-pin = "2.67.0"
+pin = "2.68.1"
 url = "https://e2b.dev/docs"
 code = ["src/exxec/e2b_provider/"]
 
@@ -37,7 +37,7 @@ code = ["src/exxec/hopx_provider/"]
 name = "microsandbox SDK"
 type = "pypi"
 package = "microsandbox"
-pin = "0.8.0"
+pin = "0.8.7"
 url = "https://docs.microsandbox.dev/"
 code = ["src/exxec/microsandbox_provider/"]
 
@@ -45,7 +45,7 @@ code = ["src/exxec/microsandbox_provider/"]
 name = "Modal SDK"
 type = "pypi"
 package = "modal"
-pin = "1.7.0"
+pin = "1.7.1"
 url = "https://modal.com/docs/guide/sandbox"
 code = ["src/exxec/modal_provider/"]
 
@@ -53,7 +53,7 @@ code = ["src/exxec/modal_provider/"]
 name = "Sprites SDK"
 type = "pypi"
 package = "sprites-py"
-pin = "0.8.0"
+pin = "0.9.0"
 url = "https://docs.sprites.dev/"
 code = ["src/exxec/sprites_provider/"]
 
@@ -61,14 +61,17 @@ code = ["src/exxec/sprites_provider/"]
 name = "Vercel Sandbox SDK"
 type = "pypi"
 package = "vercel"
-pin = "0.13.0"
+pin = "0.13.8"
 url = "https://vercel.com/docs/vercel-sandbox"
 code = ["src/exxec/vercel_provider/"]
 
 [[watch]]
 name = "Anthropic sandbox-runtime (srt)"
-type = "github-release"
-repo = "anthropic-experimental/sandbox-runtime"
+type = "npm"
+package = "@anthropic-ai/sandbox-runtime"
+dist_tag = "latest"
+pin = "0.0.84"
+url = "https://github.com/anthropic-experimental/sandbox-runtime"
 code = ["src/exxec/srt_provider/"]
 
 [[tasks]]
