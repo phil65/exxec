@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Self
 
 from exxec.base import ExecutionEnvironment
 from exxec.beam_provider.helpers import get_image
+from exxec.command_line import KILL_AFTER, TIMEOUT_EXIT_CODE, hit_timeout, with_timeout
 from exxec.events import (
     OutputEvent,
     ProcessCompletedEvent,
@@ -40,6 +41,9 @@ if TYPE_CHECKING:
 
 
 logger = get_logger(__name__)
+
+_WAIT_MARGIN = 5.0
+"""Seconds the sandbox gets to report the end of a command after its time limit."""
 
 
 class BeamExecutionEnvironment(ExecutionEnvironment):
@@ -153,11 +157,20 @@ class BeamExecutionEnvironment(ExecutionEnvironment):
             kwargs["env"] = env
         return kwargs
 
+    def _wrap_code(self, code: str) -> str:
+        """Wrap code; what it writes to stderr comes before the wrapper's result line.
+
+        The SDK reads both streams one after the other, stdout first.
+        """
+        wrapped = wrap_code(code, self.language)
+        if self.language == "python":
+            return f"import os; os.dup2(1, 2)\n{wrapped}"
+        return wrapped
+
     def _script_command(self, script_path: str) -> list[str]:
-        """Command to execute a non-Python script in the Beam sandbox."""
-        if self.language == "typescript":
-            return [*TYPESCRIPT_COMMAND, script_path]
-        return ["node", script_path]
+        """Command to execute a non-Python script, with stderr in stdout."""
+        program = TYPESCRIPT_COMMAND if self.language == "typescript" else ("node",)
+        return ["sh", "-c", 'exec "$@" 2>&1', "sh", *program, script_path]
 
     async def execute(self, code: str) -> ExecutionResult:
         """Execute code in the Beam sandbox."""
@@ -168,7 +181,7 @@ class BeamExecutionEnvironment(ExecutionEnvironment):
         start_time = time.time()
         script_path: str | None = None
         try:
-            wrapped_code = wrap_code(code, self.language)
+            wrapped_code = self._wrap_code(code)
             if self.language == "python":
                 response = await asyncio.to_thread(
                     instance.process.run_code,
@@ -195,6 +208,9 @@ class BeamExecutionEnvironment(ExecutionEnvironment):
             result, error_info = parse_output(output)
             output = strip_result_line(output)
             success = exit_code == 0 and error_info is None
+            if exit_code != 0 and error_info is not None and error_info["type"] == "ParseError":
+                # Ended before the wrapper could report: the reason is in the output
+                error_info = None
 
             if success:
                 return ExecutionResult(
@@ -239,15 +255,29 @@ class BeamExecutionEnvironment(ExecutionEnvironment):
                 self.instance.process.exec,
                 "sh",
                 "-c",
-                command,
+                # In the sandbox, since `kill()` ends only the shell, not what it started
+                with_timeout(command, effective_timeout),
                 cwd=self.cwd or "/workspace",
                 env=self.get_env(),
             )
             exit_code = await asyncio.wait_for(
                 asyncio.to_thread(process.wait),
-                timeout=effective_timeout,
+                timeout=None
+                if effective_timeout is None
+                else effective_timeout + KILL_AFTER + _WAIT_MARGIN,
             )
             output = "\n".join(line.rstrip("\n\r") for line in process.logs)
+            if hit_timeout(exit_code, effective_timeout, time.time() - start_time):
+                return ExecutionResult(
+                    result=None,
+                    duration=time.time() - start_time,
+                    success=False,
+                    error=f"Command timed out after {effective_timeout} seconds",
+                    error_type="TimeoutError",
+                    exit_code=TIMEOUT_EXIT_CODE,
+                    stdout=output,
+                    stderr="",
+                )
             success = exit_code == 0
             return ExecutionResult(
                 result=output if success else None,
@@ -270,7 +300,7 @@ class BeamExecutionEnvironment(ExecutionEnvironment):
                 success=False,
                 error=f"Command timed out after {effective_timeout} seconds",
                 error_type="TimeoutError",
-                exit_code=1,
+                exit_code=TIMEOUT_EXIT_CODE,
                 stdout="",
                 stderr="",
             )
@@ -290,7 +320,7 @@ class BeamExecutionEnvironment(ExecutionEnvironment):
 
         script_path: str | None = None
         try:
-            wrapped_code = wrap_code(code, self.language)
+            wrapped_code = self._wrap_code(code)
             if self.language == "python":
                 process = await asyncio.to_thread(
                     instance.process.run_code,
