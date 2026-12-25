@@ -1,5 +1,6 @@
 """Tests for LocalExecutionEnvironment."""
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -187,3 +188,94 @@ def test_execute_command_does_not_read_the_hosts_stdin() -> None:
         check=True,
     )
     assert result.stdout == "['', 'host data']\n"
+
+
+async def test_overlapping_streams_get_their_own_output() -> None:
+    code = (
+        "import asyncio, threading\n"
+        "async def main():\n"
+        "    for i in range({count}):\n"
+        "        print('{name}')\n"
+        "        await asyncio.sleep(0.02)\n"
+    )
+    stdout, stderr = sys.stdout, sys.stderr
+
+    async def collect(name: str, count: int) -> list[str]:
+        async with LocalExecutionEnvironment() as env:
+            stream = env.stream_code(code.format(name=name, count=count))
+            return "".join([e.data async for e in stream if isinstance(e, OutputEvent)]).split()
+
+    async def host() -> None:
+        for _ in range(5):
+            print("host")
+            await asyncio.sleep(0.02)
+
+    outputs = await asyncio.gather(collect("A", 3), collect("B", 9), collect("C", 6), host())
+    assert outputs[:3] == [["A"] * 3, ["B"] * 9, ["C"] * 6]
+    assert sys.stdout is stdout
+    assert sys.stderr is stderr
+
+
+async def test_output_of_the_codes_own_threads_is_streamed() -> None:
+    code = (
+        "import threading\n"
+        "thread = threading.Thread(target=print, args=('from a thread',))\n"
+        "thread.start()\nthread.join()\n"
+    )
+    async with LocalExecutionEnvironment() as env:
+        events = [event async for event in env.stream_code(code)]
+    assert "".join(e.data for e in events if isinstance(e, OutputEvent)) == "from a thread\n"
+
+
+async def _run(env: LocalExecutionEnvironment, code: str, how: str) -> str | None:
+    """Run code with `execute()` or `stream_code()`; return its error."""
+    if how == "execute":
+        return (await env.execute(code)).error
+    last = [event async for event in env.stream_code(code)][-1]
+    return last.error if isinstance(last, ProcessErrorEvent) else None
+
+
+@pytest.mark.parametrize("how", ["execute", "stream"])
+async def test_top_level_code_leaves_the_event_loop_free(how: str) -> None:
+    code = "import threading\nthreading.Event().wait(20)\ndef main(): print('not reached')"
+    async with LocalExecutionEnvironment(default_command_timeout=0.1) as env, asyncio.timeout(10):
+        assert await _run(env, code, how) == "Execution timed out after 0.1 seconds"
+
+
+@pytest.mark.parametrize("how", ["execute", "stream"])
+async def test_top_level_code_can_run_an_event_loop(how: str) -> None:
+    code = (
+        "import asyncio\n"
+        "runs = []\n"
+        "async def main():\n"
+        "    assert not runs\n"
+        "    runs.append(1)\n"
+        "    return 'result'\n"
+        "asyncio.run(main())\n"
+    )
+    async with LocalExecutionEnvironment() as env:
+        assert await _run(env, code, how) is None
+        assert (await env.execute(code)).result == "result"
+
+
+@pytest.mark.parametrize("how", ["execute", "stream", "cancel"])
+async def test_async_main_ends_with_its_time_limit(
+    how: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("EXXEC_TEST_ENDED", "")
+    code = (
+        "import asyncio, os\n"
+        "async def main():\n"
+        "    try:\n"
+        "        await asyncio.sleep(60)\n"
+        "    finally:\n"
+        "        os.environ['EXXEC_TEST_ENDED'] += 'x'\n"
+    )
+    async with LocalExecutionEnvironment(default_command_timeout=0.3) as env, asyncio.timeout(10):
+        if how == "cancel":
+            env.default_command_timeout = None
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(env.execute(code), 0.3)
+        else:
+            assert await _run(env, code, how) == "Execution timed out after 0.3 seconds"
+    assert os.environ["EXXEC_TEST_ENDED"] == "x"
