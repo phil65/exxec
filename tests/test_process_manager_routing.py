@@ -6,6 +6,7 @@ Covers `SpawnProcessManager` (command wrapping, cwd, env vars, cleanup) and
 
 import asyncio
 import os
+import subprocess
 import sys
 from typing import TYPE_CHECKING
 
@@ -196,7 +197,9 @@ async def test_streaming_routes_through_stream_command() -> None:
         "server", args=["--port", "8000"], cwd="/work dir", env={"MODE": "dev mode"}
     )
     assert await pm.wait_for_exit(process_id) == 0
-    assert env.commands == ["cd '/work dir' && export MODE='dev mode' && server --port 8000"]
+    assert env.commands == [
+        "cd '/work dir' || exit; export MODE='dev mode' || exit; server --port 8000"
+    ]
     output = await pm.get_output(process_id)
     assert output.combined == "line one\nline two\n"
     assert output.exit_code == 0
@@ -289,3 +292,18 @@ def test_build_command_line_quoting() -> None:
 
 def test_build_remote_command_line_without_prefixes() -> None:
     assert build_remote_command_line("echo hi", None, None) == "echo hi"
+
+
+@posix_only
+@pytest.mark.parametrize("command", ["echo a; echo b", "false || echo b", "echo a\necho b"])
+def test_build_remote_command_line_runs_nothing_in_the_wrong_directory(
+    command: str, tmp_path: Path
+) -> None:
+    def run(cwd: Path) -> subprocess.CompletedProcess[str]:
+        line = build_remote_command_line(command, str(cwd), {"MODE": "x"})
+        return subprocess.run(["sh", "-c", line], capture_output=True, text=True, check=False)
+
+    assert run(tmp_path).stdout.endswith("b\n")
+    missing = run(tmp_path / "missing")
+    assert missing.returncode != 0
+    assert missing.stdout == ""
