@@ -84,3 +84,13 @@ async def test_npm_dependencies_are_installed_above_the_scripts(fake_modal):
             pass
         steps = fake_modal.create.kwargs["image"].steps
         assert steps[-1] == ("run_commands", ("cd / && npm install lodash 'a b'",))
+
+
+def test_modal_extra_includes_anyenv_http_client():
+    """ModalExecutionEnvironment.send() calls anyenv.get(), which needs anyenv[httpx2]."""
+    from pathlib import Path
+    import tomllib
+
+    pyproject = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())
+    modal_deps: list[str] = pyproject["project"]["optional-dependencies"]["modal"]
+    assert any(dep.startswith("anyenv[httpx2]") for dep in modal_deps)
