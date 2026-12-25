@@ -13,6 +13,7 @@ from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, 
 from exxec.exceptions import NotInitializedError
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
+from exxec.parse_output import npm_install_command
 
 
 if TYPE_CHECKING:
@@ -147,8 +148,11 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
                 ),
                 timeout=self.timeout,
             )
-            if self.dependencies and self.language == "python":
-                cmd = shlex.join(["pip", "install", *self.dependencies])
+            if self.dependencies:
+                if self.language == "python":
+                    cmd = shlex.join(["pip", "install", *self.dependencies])
+                else:
+                    cmd = npm_install_command(self.dependencies)
                 install_result = await self.sandbox.shell(cmd)
                 if install_result.exit_code != 0:
                     output = install_result.stderr_text or install_result.stdout_text or ""

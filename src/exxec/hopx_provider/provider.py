@@ -13,6 +13,7 @@ from exxec.parse_output import (
     TYPESCRIPT_COMMAND,
     get_script_path,
     hides_result_line,
+    npm_install_command,
     parse_output,
     strip_result_line,
     wrap_code,
@@ -154,9 +155,8 @@ class HopxExecutionEnvironment(ExecutionEnvironment):
                             shlex.join(["pip", "install", *self.dependencies])
                         )
                     case "javascript" | "typescript":
-                        await self.sandbox.commands.run(
-                            shlex.join(["npm", "install", *self.dependencies])
-                        )
+                        command = npm_install_command(self.dependencies)
+                        await self.sandbox.commands.run(shlex.join(["sh", "-c", command]))
 
         return self
 

@@ -76,3 +76,11 @@ async def test_python_image_without_dependencies(fake_modal):
     async with ModalExecutionEnvironment():
         pass
     assert fake_modal.create.kwargs["image"].steps == [("debian_slim", ())]
+
+
+async def test_npm_dependencies_are_installed_above_the_scripts(fake_modal):
+    for language in ("javascript", "typescript"):
+        async with ModalExecutionEnvironment(language=language, dependencies=["lodash", "a b"]):
+            pass
+        steps = fake_modal.create.kwargs["image"].steps
+        assert steps[-1] == ("run_commands", ("cd / && npm install lodash 'a b'",))

@@ -13,6 +13,7 @@ from exxec.parse_output import (
     TYPESCRIPT_COMMAND,
     get_script_path,
     hides_result_line,
+    npm_install_command,
     parse_output,
     strip_result_line,
     wrap_code,
@@ -180,7 +181,8 @@ class SpritesExecutionEnvironment(ExecutionEnvironment):
                     case "python":
                         await self._run_command_async("pip", "install", *self.dependencies)
                     case "javascript" | "typescript":
-                        await self._run_command_async("npm", "install", *self.dependencies)
+                        command = npm_install_command(self.dependencies)
+                        await self._run_command_async("sh", "-c", command)
 
         return self
 

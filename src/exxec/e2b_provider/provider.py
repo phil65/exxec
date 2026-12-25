@@ -13,6 +13,7 @@ from exxec.parse_output import (
     TYPESCRIPT_COMMAND,
     get_script_path,
     hides_result_line,
+    npm_install_command,
     parse_output,
     strip_result_line,
     wrap_code,
@@ -152,14 +153,13 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
                 template=self.template, timeout=int(self.timeout)
             )
             if self.dependencies:  # Install dependencies if specified
-                argv: list[str] | None = None
+                cmd: str | None = None
                 match self.language:
                     case "python":
-                        argv = ["pip", "install", *self.dependencies]
+                        cmd = shlex.join(["pip", "install", *self.dependencies])
                     case "javascript" | "typescript":
-                        argv = ["npm", "install", *self.dependencies]
-                if argv is not None:
-                    cmd = shlex.join(argv)
+                        cmd = npm_install_command(self.dependencies)
+                if cmd is not None:
                     install_result = await _run(self.sandbox, cmd)
                     if install_result.exit_code != 0:
                         output = "\n".join(

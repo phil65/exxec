@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import shlex
 import time
 from typing import TYPE_CHECKING, Any, Literal, Self
 
@@ -211,6 +212,10 @@ class ModalExecutionEnvironment(ExecutionEnvironment):
                         )
                     case _:
                         self.image = modal.Image.debian_slim()
+                if self.dependencies and self.language in ("javascript", "typescript"):
+                    # In the root directory, where Node finds them for any script
+                    install = shlex.join(["npm", "install", *self.dependencies])
+                    self.image = self.image.run_commands(f"cd / && {install}")
             # Create sandbox with configuration
             self.sandbox = await modal.Sandbox.create.aio(
                 app=self.app,

@@ -159,7 +159,8 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
 
         Args:
             lifespan_handler: Async context manager for tool server (optional)
-            dependencies: List of Python packages to install via pip / npm
+            dependencies: Python packages to `pip install` in isolated mode (npm packages
+                are not installed)
             default_command_timeout: Default timeout for command execution in seconds.
                 If None, commands run without timeout unless explicitly specified.
             isolated: If True, run code in subprocess; if False, run in same process
@@ -223,6 +224,12 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
                 except Exception as e:  # noqa: BLE001
                     # Don't fail: the code might still work
                     logger.warning("Installing %s failed: %s", self.dependencies, e)
+            elif self.dependencies and self.language != "python":
+                # Not into the user's own project
+                logger.warning(
+                    "npm packages are not installed locally, the code has to find them: %s",
+                    self.dependencies,
+                )
         return self
 
     async def __aexit__(

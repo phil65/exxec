@@ -370,6 +370,10 @@ def wrap_code(code: str, language: Language) -> str:
             return wrap_python_code(code)
 
 
+SCRIPT_DIR = "/tmp"
+"""Where the sandbox providers put the scripts they run."""
+
+
 def get_script_path(language: Language) -> str:
     """Get a new script path for the language.
 
@@ -383,7 +387,23 @@ def get_script_path(language: Language) -> str:
             ext = "ts"
         case _:
             ext = "py"
-    return f"/tmp/execution_script_{uuid.uuid4().hex}.{ext}"
+    return f"{SCRIPT_DIR}/execution_script_{uuid.uuid4().hex}.{ext}"
+
+
+def npm_install_command(dependencies: list[str], script_dir: str = SCRIPT_DIR) -> str:
+    """Build the shell command line that installs npm packages for scripts and commands.
+
+    Node looks for packages from the directory of the script upwards. They are installed
+    in the current directory, where commands find them, and a link makes them visible to
+    the scripts of `get_script_path()`.
+
+    Args:
+        dependencies: Packages to install
+        script_dir: Directory of the scripts
+    """
+    install = shlex.join(["npm", "install", *dependencies])
+    target = shlex.quote(f"{script_dir}/node_modules")
+    return f'{install} && {{ [ "$(npm root)" -ef {target} ] || ln -sfn "$(npm root)" {target}; }}'
 
 
 def wrap_command(command: str) -> str:
