@@ -1,6 +1,7 @@
 """Output parsing utilities."""
 
 import functools
+import json
 import re
 import shlex
 from typing import TYPE_CHECKING, Any, Literal
@@ -20,16 +21,19 @@ RESULT_MARKER = "__RESULT__"
 
 
 def _parse_result_line(line: str) -> dict[str, Any]:
-    """Load the JSON of a result line (raises `anyenv.JsonLoadError`)."""
-    import anyenv
+    """Load the JSON of a result line (raises `ValueError`).
 
-    return anyenv.load_json(line[len(RESULT_MARKER) :].strip(), return_type=dict)
+    With Python's parser, which knows the `NaN` and `Infinity` that `json.dumps()` writes.
+    """
+    data = json.loads(line[len(RESULT_MARKER) :])
+    if not isinstance(data, dict):
+        msg = f"Expected an object, got {type(data).__name__}"
+        raise ValueError(msg)  # noqa: TRY004
+    return data
 
 
 def parse_output(output: str) -> tuple[Any, dict[str, Any] | None]:
     """Parse result from sandbox output."""
-    import anyenv
-
     try:
         lines = output.strip().split("\n")
         # The wrapper prints its result line last: a marker in the user's output must not win
@@ -43,7 +47,7 @@ def parse_output(output: str) -> tuple[Any, dict[str, Any] | None]:
                     "error": result_data.get("error", "Unknown error"),
                     "type": result_data.get("type", "Unknown"),
                 }
-    except anyenv.JsonLoadError as e:
+    except ValueError as e:
         return None, {
             "error": f"Failed to parse result: {e}",
             "type": "JSONDecodeError",
@@ -208,6 +212,95 @@ def hides_result_line[**P](
 # takes a line that starts with it.
 
 
+PYTHON_RUNNER = """\
+import ast, asyncio, functools, inspect, json, linecache, traceback
+
+TRACK = "_exxec_track_main"
+
+class Run:
+    # The code's module body and its main() in a namespace, without names of the runner
+
+    def __init__(self, namespace):
+        self.namespace = namespace
+        self.main_call = {}
+
+    def body(self, source, filename):
+        tree = ast.parse(source, filename)
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "main":
+                start = node.decorator_list[0] if node.decorator_list else node
+                decorator = ast.copy_location(ast.Name(TRACK, ast.Load()), start)
+                node.decorator_list.insert(0, decorator)
+        code = compile(tree, filename, "exec", dont_inherit=True)
+        self.namespace[TRACK] = self.track
+        try:
+            exec(code, self.namespace)
+        finally:
+            self.namespace.pop(TRACK, None)
+
+    def track(self, function):
+        call = self.main_call
+        if not inspect.isfunction(function):
+            return function
+        if inspect.iscoroutinefunction(function):
+            async def main(*args, **kwargs):
+                call["result"] = None
+                call["result"] = result = await function(*args, **kwargs)
+                return result
+        else:
+            def main(*args, **kwargs):
+                call["result"] = None
+                call["result"] = result = function(*args, **kwargs)
+                return result
+        return functools.wraps(function)(main)
+
+    async def result(self):
+        if self.main_call:
+            return self.main_call["result"]
+        main = self.namespace.get("main")
+        if not callable(main):
+            return self.namespace.get("_result")
+        return await main() if inspect.iscoroutinefunction(main) else main()
+
+    async def report(self):
+        try:
+            return {"result": await self.result(), "success": True}
+        except Exception as e:
+            return failure(e)
+
+def failure(e):
+    return {
+        "success": False,
+        "error": str(e),
+        "type": type(e).__name__,
+        "traceback": traceback.format_exc(),
+    }
+
+def to_json(report):
+    try:
+        return json.dumps(report, default=str)
+    except (TypeError, ValueError):  # keys that aren't text, circular references
+        return json.dumps({**report, "result": repr(report["result"])})
+
+def run_script(source, namespace):
+    # Lets tracebacks show the source lines
+    linecache.cache["<code>"] = (len(source), None, source.splitlines(True), "<code>")
+    run = Run(namespace)
+    run.body(source, "<code>")
+    if namespace.get("__name__") == "__main__":
+        try:
+            line = to_json(asyncio.run(run.report()))
+        except Exception as e:
+            line = to_json(failure(e))
+        print("\\n__RESULT__", line)
+"""
+"""Runs Python code and reports its result; part of every wrapped script.
+
+It has a namespace of its own, so that the code can use any name for its variables. It has
+to work with every Python version a sandbox may have.
+"""
+
+
 def wrap_python_code(code: str) -> str:
     """Wrap Python code for execution.
 
@@ -215,7 +308,7 @@ def wrap_python_code(code: str) -> str:
     tracebacks show its own line numbers) and runs in the script's namespace, as
     `__main__`. The wrapper calls `main()` afterwards, unless the code has already done
     that, usually in an `if __name__ == "__main__":` block. Then the result is what that
-    call returned.
+    call returned. A result that JSON can't represent is reported as its `repr()`.
     """
     return f"""
 import asyncio
@@ -223,77 +316,9 @@ import json
 import traceback
 import inspect
 
-_main_call = {{}}
-
-def _track_main(function):
-    import functools
-
-    if not inspect.isfunction(function):
-        return function
-    if inspect.iscoroutinefunction(function):
-        async def main(*args, **kwargs):
-            _main_call["result"] = None
-            _main_call["result"] = result = await function(*args, **kwargs)
-            return result
-    else:
-        def main(*args, **kwargs):
-            _main_call["result"] = None
-            _main_call["result"] = result = function(*args, **kwargs)
-            return result
-    return functools.wraps(function)(main)
-
-def _compile_code(source):
-    import ast
-    import linecache
-
-    # Lets tracebacks show the source lines
-    linecache.cache["<code>"] = (len(source), None, source.splitlines(True), "<code>")
-    tree = ast.parse(source, "<code>")
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "main":
-            start = node.decorator_list[0] if node.decorator_list else node
-            decorator = ast.copy_location(ast.Name("_track_main", ast.Load()), start)
-            node.decorator_list.insert(0, decorator)
-    return compile(tree, "<code>", "exec", dont_inherit=True)
-
-# User code
-exec(_compile_code({code!r}), globals())
-
-# Execution wrapper
-async def _execute_main():
-    try:
-        if _main_call:
-            result = _main_call["result"]
-        elif "main" in globals() and callable(globals()["main"]):
-            main_func = globals()["main"]
-            if inspect.iscoroutinefunction(main_func):
-                result = await main_func()
-            else:
-                result = main_func()
-        else:
-            result = globals().get("_result")
-        return {{"result": result, "success": True}}
-    except Exception as e:
-        return {{
-            "success": False,
-            "error": str(e),
-            "type": type(e).__name__,
-            "traceback": traceback.format_exc()
-        }}
-
-# Run and output result
-if __name__ == "__main__":
-    try:
-        execution_result = asyncio.run(_execute_main())
-        print("\\n__RESULT__", json.dumps(execution_result, default=str))
-    except Exception as e:
-        error_result = {{
-            "success": False,
-            "error": str(e),
-            "type": type(e).__name__,
-            "traceback": traceback.format_exc()
-        }}
-        print("\\n__RESULT__", json.dumps(error_result, default=str))
+exec({PYTHON_RUNNER + "run_script(source, namespace)"!r}, {{
+    "__name__": "exxec_runner", "source": {code!r}, "namespace": globals()
+}})
 """
 
 
