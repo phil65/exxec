@@ -5,6 +5,7 @@ import codecs
 import contextlib
 import inspect
 import os
+from pathlib import Path
 import platform
 import shutil
 import sys
@@ -259,6 +260,11 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
         if self.root_path:
             return DirFileSystem(self.root_path, fs)
         return fs
+
+    def _resolve_path(self, path: str) -> str:
+        if not self.cwd or self.root_path or path.startswith("~") or "://" in path:
+            return path
+        return str(Path(self.cwd).absolute() / path)
 
     async def execute(self, code: str) -> ExecutionResult:
         """Execute code in same process or isolated subprocess."""

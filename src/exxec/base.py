@@ -252,6 +252,8 @@ class ExecutionEnvironment(ABC):
     def get_fs(self) -> AsyncFileSystem:
         """Return an async fsspec filesystem for the environment.
 
+        Use absolute paths with it: what relative ones refer to depends on the provider.
+
         Raises:
             NotImplementedError: If the provider has no filesystem access.
         """
@@ -319,27 +321,35 @@ class ExecutionEnvironment(ABC):
             self._spawn_pty_manager = SpawnPtyManager(self)
         return self._spawn_pty_manager
 
+    def _resolve_path(self, path: str) -> str:
+        """Return the path for `get_fs()` of a path as a command would use it.
+
+        Override where relative paths mean something else to the filesystem than to
+        commands, which run in the environment's working directory.
+        """
+        return path
+
     async def set_file_content(self, path: str, content: str | bytes) -> None:
         """Set file content in the filesystem.
 
         Args:
-            path: Path in the filesystem
+            path: Path in the filesystem (relative: to the working directory)
             content: File content (str or bytes)
         """
         if isinstance(content, str):
             content = content.encode()
-        await self.get_fs()._pipe_file(path, content)
+        await self.get_fs()._pipe_file(self._resolve_path(path), content)
 
     async def get_file_content(self, path: str) -> bytes:
         """Get file content from the filesystem.
 
         Args:
-            path: Path in the filesystem
+            path: Path in the filesystem (relative: to the working directory)
 
         Returns:
             File content as bytes
         """
-        return await self.get_fs()._cat_file(path)  # type: ignore[no-any-return]
+        return await self.get_fs()._cat_file(self._resolve_path(path))  # type: ignore[no-any-return]
 
     @abstractmethod
     def stream_code(self, code: str) -> AsyncIterator[ExecutionEvent]:

@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 from pathlib import Path
+import posixpath
 import shlex
 import shutil
 import tempfile
@@ -32,7 +33,8 @@ if TYPE_CHECKING:
 
 
 logger = get_logger(__name__)
-_WORKSPACE_ENTRIES = "/workspace/..?* /workspace/.[!.]* /workspace/*"
+WORKSPACE = "/workspace"
+"""Where the directory shared with the host is mounted."""
 
 
 class DockerExecutionEnvironment(ExecutionEnvironment):
@@ -61,7 +63,8 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
             default_command_timeout: Default timeout for command execution in seconds.
                 If None, commands run without timeout unless explicitly specified.
             language: Programming language to use
-            cwd: Working directory for the sandbox
+            cwd: Working directory in the container (default: the shared /workspace,
+                which a relative path refers to). Created if it doesn't exist.
             env_vars: Environment variables to set for all executions
             inherit_env: If True, inherit environment variables from os.environ
         """
@@ -98,10 +101,15 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
             await self._start_container(DockerContainer)
         return self
 
+    @property
+    def _work_dir(self) -> str:
+        """The directory in the container that commands and code run in."""
+        return posixpath.normpath(posixpath.join(WORKSPACE, self.cwd or ""))
+
     async def _start_container(self, container_class: type[DockerContainer]) -> None:
         self.host_workdir = tempfile.mkdtemp()  # Create temp dir on host for shared fs
         self.container = container_class(self.image).with_volume_mapping(
-            self.host_workdir, "/workspace", "rw"
+            self.host_workdir, WORKSPACE, "rw"
         )
         # Add environment variables if specified
         env = self.get_env() or {}
@@ -112,18 +120,20 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
         self.container = self.container.with_command(["sh", "-c", "sleep infinity"])
         await asyncio.to_thread(self.container.start)
 
-        # Install once, before the first command can run (not in the background).
-        # Each install on its own: one failing doesn't skip the others.
-        install_commands: list[list[str]] = []
+        # Set up once, before the first command can run (not in the background).
+        # Each step on its own: one failing doesn't skip the others.
+        setup_commands: list[list[str]] = []
+        if self.cwd:
+            setup_commands.append(["mkdir", "-p", self._work_dir])
         if self.server_info:
-            install_commands.append(["pip", "install", "httpx2"])
+            setup_commands.append(["pip", "install", "httpx2"])
         if self.dependencies:
             match self.language:
                 case "python":
-                    install_commands.append(["pip", "install", *self.dependencies])
+                    setup_commands.append(["pip", "install", *self.dependencies])
                 case "javascript" | "typescript":
-                    install_commands.append(["npm", "install", *self.dependencies])
-        for argv in install_commands:
+                    setup_commands.append(["npm", "install", *self.dependencies])
+        for argv in setup_commands:
             result = await asyncio.to_thread(self.container.exec, argv)
             if result.exit_code != 0:
                 output = _decode(result.output)
@@ -176,6 +186,17 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
             raise RuntimeError(msg)
         return SharedDirFileSystem(path=self.host_workdir, fs=AsyncLocalFileSystem())
 
+    def _resolve_path(self, path: str) -> str:
+        if posixpath.isabs(path) or self._work_dir == WORKSPACE:
+            return path
+        if not self._work_dir.startswith(f"{WORKSPACE}/"):
+            msg = (
+                f"{path!r} refers to {self._work_dir} in the container, but only "
+                f"{WORKSPACE} is shared with the host"
+            )
+            raise ValueError(msg)
+        return posixpath.join(posixpath.relpath(self._work_dir, WORKSPACE), path)
+
     async def spawn(
         self,
         command: str,
@@ -190,7 +211,7 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
         Args:
             command: Program (with `args`) or shell command line (without)
             args: Program arguments, passed without shell interpretation
-            cwd: Working directory in the container (defaults to /workspace)
+            cwd: Working directory in the container (defaults to the environment's)
             env: Additional environment variables, merged over `env_vars`
             pty: Allocate a TTY of this size
 
@@ -215,7 +236,7 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
             wrapped.client.api,
             str(wrapped.id),
             argv,
-            cwd=cwd or "/workspace",
+            cwd=posixpath.join(self._work_dir, cwd) if cwd else self._work_dir,
             env=merged_env or None,
             size=pty,
         )
@@ -258,6 +279,9 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
             with contextlib.suppress(OSError):
                 Path(self.host_workdir, name).unlink()
 
+    def _get_script_argv(self, name: str) -> list[str]:
+        return get_execution_argv(self.language, posixpath.join(WORKSPACE, name))
+
     async def execute(self, code: str) -> ExecutionResult:
         """Execute code in Docker container."""
         start_time = time.time()
@@ -272,7 +296,7 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
         except Exception as e:  # noqa: BLE001
             return ExecutionResult.failed(e, start_time)
         try:
-            program, *args = get_execution_argv(self.language, script)
+            program, *args = self._get_script_argv(script)
             output, exit_code = await self._run(program, args, self.default_command_timeout)
         except TimeoutError:
             msg = f"Execution timed out after {self.default_command_timeout} seconds"
@@ -312,7 +336,7 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
         *,
         timeout: float | None = None,
     ) -> ExecutionResult:
-        """Execute a shell command in the container's /workspace and return the result."""
+        """Execute a shell command in the working directory and return the result."""
         start_time = time.time()
         effective_timeout = timeout if timeout is not None else self.default_command_timeout
         try:
@@ -365,7 +389,7 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
         try:
             async for event in stream_command_via_spawn(
                 self,
-                shlex.join(get_execution_argv(self.language, script)),
+                shlex.join(self._get_script_argv(script)),
                 timeout=None,
                 process_id=process_id,
                 display_command=f"execute({len(code)} chars)",
@@ -380,7 +404,7 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
         *,
         timeout: float | None = None,
     ) -> AsyncIterator[ExecutionEvent]:
-        """Execute a shell command in /workspace and stream its output as it is produced.
+        """Execute a shell command and stream its output as it is produced.
 
         Args:
             command: Shell command line
@@ -412,7 +436,7 @@ def _decode(data: bytes | None) -> str:
 
 
 def get_execution_argv(language: Language, script: str) -> list[str]:
-    """Get the program and arguments that run a script (in /workspace) of the language."""
+    """Get the program and arguments that run a script of the language."""
     match language:
         case "javascript":
             return ["node", script]
