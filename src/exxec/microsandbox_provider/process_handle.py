@@ -22,7 +22,7 @@ from exxec.process_handle import (
 
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Awaitable
 
     from microsandbox import ExecHandle, ExecSink, Sandbox
 
@@ -33,6 +33,8 @@ if TYPE_CHECKING:
 EOT = b"\x04"
 FAILED_TO_START_EXIT_CODE = 127
 """Exit code reported when the guest could not start the program (shell convention)."""
+EXIT_EVENT_TIMEOUT = 5.0
+"""Seconds to wait for the exit event of a process the SDK already reports as ended."""
 
 
 class MicrosandboxProcessHandle(ProcessHandle):
@@ -140,9 +142,24 @@ class MicrosandboxProcessHandle(ProcessHandle):
             return
         self._last_signal = sig
         if sig == "KILL":
-            await self._exec.kill()
+            await self._control(self._exec.kill())
         else:
-            await self._exec.signal(SIGNAL_NUMBERS[sig])
+            await self._control(self._exec.signal(SIGNAL_NUMBERS[sig]))
+
+    async def _control(self, request: Awaitable[None]) -> None:
+        """Send a signal or resize request; no-op if the process has already ended.
+
+        The SDK (since 0.8.7) refuses these requests as soon as the guest reported the
+        exit, which can be before the exit event was read here.
+        """
+        from microsandbox import MicrosandboxError
+
+        try:
+            await request
+        except MicrosandboxError:
+            await asyncio.wait({self._exit}, timeout=EXIT_EVENT_TIMEOUT)
+            if not self._exit.done():
+                raise
 
     async def _wait(self) -> int:
         return await asyncio.shield(self._exit)
@@ -151,7 +168,7 @@ class MicrosandboxProcessHandle(ProcessHandle):
         return self._exit.done()
 
     async def _resize(self, size: PtySize) -> None:
-        await self._exec.resize(size.rows, size.cols)
+        await self._control(self._exec.resize(size.rows, size.cols))
 
     async def _release(self) -> None:
         if self._stdin is not None and not self._stdin_closed:

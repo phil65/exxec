@@ -111,13 +111,15 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
         self.language = language
         self.image = image
         self.sandbox: Sandbox | None = None
+        self._sandbox_name: str | None = None
         # Microsandbox runs Linux containers
         self._os_type = "Linux"
 
     @property
     def sandbox_id(self) -> str | None:
         """Microsandbox name, or None before the sandbox is created."""
-        return self.sandbox.name if self.sandbox is not None else None
+        # Not `sandbox.name`: awaitable before SDK 0.8
+        return self._sandbox_name if self.sandbox is not None else None
 
     def _ensure_initialized(self) -> Sandbox:
         """Validate that the environment is properly initialized.
@@ -139,9 +141,10 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
 
         await super().__aenter__()
         async with self._cleanup_on_error():
+            self._sandbox_name = f"{self.namespace}-{uuid.uuid4().hex[:12]}"
             self.sandbox = await asyncio.wait_for(
                 Sandbox.create(
-                    f"{self.namespace}-{uuid.uuid4().hex[:12]}",
+                    self._sandbox_name,
                     image=self.image or DEFAULT_IMAGES.get(self.language, DEFAULT_IMAGES["python"]),
                     memory=self.memory,
                     cpus=self.cpus,

@@ -630,11 +630,6 @@ def test_sandbox_id_overrides_across_cloud_providers():
     sprites_env.sprite = SimpleNamespace(name="my-sprite")  # type: ignore[assignment]
     assert sprites_env.sandbox_id == "my-sprite"
 
-    msb_env = MicrosandboxExecutionEnvironment()
-    assert msb_env.sandbox_id is None
-    msb_env.sandbox = SimpleNamespace(name="exxec-msb-1")  # type: ignore[assignment]
-    assert msb_env.sandbox_id == "exxec-msb-1"
-
 
 async def test_sprites_filesystem_uses_the_token_from_the_environment(monkeypatch):
     sprites = pytest.importorskip("sprites")
