@@ -234,12 +234,12 @@ async def test_leaving_the_environment_hangs_up_terminals() -> None:
     async with LocalExecutionEnvironment() as env:
         manager = env.get_pty_manager()
         assert isinstance(manager, SpawnPtyManager)
-        info = await manager.create(command="bash", args=["--norc", "-i"])
-        # The bash of macOS drops what is typed before its first prompt
+        # Without history expansion: bash 3.2 (macOS) finds `!-` in `$!-`
+        info = await manager.create(command="bash", args=["--norc", "+H", "-i"])
         assert await _wait_for_output(manager, info.id, rb"[$#] ")
         await manager.write(info.id, b"sleep 300 & echo job-$!-\n")
         job = await _wait_for_output(manager, info.id, rb"job-(\d+)-")
-        assert job is not None
+        assert job is not None, manager._sessions[info.id].broadcaster.backlog
         started = loop.time()
     assert loop.time() - started < 4  # noqa: PLR2004  # no grace period (5 s)
     for _ in range(100):
