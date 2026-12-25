@@ -33,8 +33,12 @@ PACKAGES = ["lodash", "left pad"]
 
 
 @needs_npm
-@pytest.mark.parametrize("script_dir", ["scripts dir", "home"])
-def test_scripts_and_commands_find_the_packages(tmp_path: Path, script_dir: str) -> None:
+@pytest.mark.parametrize(
+    ("script_dir", "has_packages"), [("scripts dir", False), ("scripts dir", True), ("home", False)]
+)
+def test_scripts_and_commands_find_the_packages(
+    tmp_path: Path, script_dir: str, has_packages: bool
+) -> None:
     package = tmp_path / "my-package"
     package.mkdir()
     (package / "package.json").write_text(
@@ -46,6 +50,9 @@ def test_scripts_and_commands_find_the_packages(tmp_path: Path, script_dir: str)
         directory.mkdir(exist_ok=True)
         (directory / "script.js").write_text("console.log(String(require('my-package')))")
     (home / "package.json").write_text("{}")  # npm would look for one further up
+    if has_packages:  # the image comes with some
+        (scripts / "node_modules" / "other").mkdir(parents=True)
+        (scripts / "node_modules" / "other" / "index.js").touch()
     command = npm_install_command(["../my-package"], str(scripts))
     for _ in range(2):  # also if the link exists already
         subprocess.run(["sh", "-c", command], cwd=home, check=True, capture_output=True)
@@ -55,6 +62,7 @@ def test_scripts_and_commands_find_the_packages(tmp_path: Path, script_dir: str)
         )
         assert out.stdout == "42\n", out.stderr
     assert not (home / "node_modules" / "node_modules").exists()
+    assert (scripts / "node_modules").is_symlink() == (scripts != home and not has_packages)
 
 
 async def test_providers_install_them(monkeypatch: pytest.MonkeyPatch):
@@ -65,7 +73,7 @@ async def test_providers_install_them(monkeypatch: pytest.MonkeyPatch):
 
     command = npm_install_command(PACKAGES)
     assert command.startswith("npm install lodash 'left pad' && ")
-    assert command.count(f"{SCRIPT_DIR}/node_modules") == 2  # noqa: PLR2004
+    assert f"{SCRIPT_DIR}/node_modules" in command
     calls: list[Any] = []
 
     async def nothing(*_: Any) -> None: ...

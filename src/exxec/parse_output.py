@@ -493,15 +493,20 @@ def npm_install_command(dependencies: list[str], script_dir: str = SCRIPT_DIR) -
 
     Node looks for packages from the directory of the script upwards. They are installed
     in the current directory, where commands find them, and a link makes them visible to
-    the scripts of `get_script_path()`.
+    the scripts of `get_script_path()`. If packages of the image are in the link's place,
+    these ones are installed there as well.
 
     Args:
         dependencies: Packages to install
         script_dir: Directory of the scripts
     """
     install = shlex.join(["npm", "install", *dependencies])
-    target = shlex.quote(f"{script_dir}/node_modules")
-    return f'{install} && {{ [ "$(npm root)" -ef {target} ] || ln -sfn "$(npm root)" {target}; }}'
+    directory, target = shlex.quote(script_dir), shlex.quote(f"{script_dir}/node_modules")
+    return (
+        f'{install} && if [ "$(npm root)" -ef {target} ]; then :; '
+        f"elif [ -d {target} ] && [ ! -L {target} ]; then (cd {directory} && {install}); "
+        f'else ln -sfn "$(npm root)" {target}; fi'
+    )
 
 
 def wrap_command(command: str) -> str:
