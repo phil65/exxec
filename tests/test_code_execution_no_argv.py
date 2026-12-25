@@ -222,6 +222,70 @@ async def test_microsandbox_execute_uses_unique_paths_and_ignores_cleanup_error(
     assert fake.fs.removed_paths == fake.fs.written_paths
 
 
+async def test_microsandbox_execute_calls_main_reads_result_and_handles_languages(
+    tmp_path: Path,
+) -> None:
+    from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent
+
+    fake = _FakeMicrosandbox(tmp_path)
+    env = MicrosandboxExecutionEnvironment()
+    env.sandbox = fake  # type: ignore[assignment]
+
+    main_res = await env.execute("async def main():\n    print('hi')\n    return 42\n")
+    assert main_res.success, main_res.error
+    assert main_res.result == 42  # noqa: PLR2004
+    assert main_res.stdout == "hi\n"
+
+    var_res = await env.execute("_result = 1 + 1")
+    assert var_res.success, var_res.error
+    assert var_res.result == 2  # noqa: PLR2004
+
+    err_res = await env.execute("def main():\n    raise ValueError('boom')")
+    assert err_res.success is False
+    assert err_res.result is None
+    assert err_res.error_type == "ValueError"
+    assert err_res.error is not None
+    assert "boom" in err_res.error
+
+    events = [e async for e in env.stream_code("def main():\n    print('out')\n    return 5\n")]
+    assert "".join(e.data for e in events if isinstance(e, OutputEvent)) == "out\n"
+    assert isinstance(events[-1], ProcessCompletedEvent)
+
+    err_events = [e async for e in env.stream_code("def main():\n    raise ValueError('bad')")]
+    assert isinstance(err_events[-1], ProcessErrorEvent)
+    assert err_events[-1].error_type == "ValueError"
+
+    # Non-Python languages select matching interpreter and file extension
+    recording_calls: list[tuple[str, list[str]]] = []
+
+    class _RecordingSandbox:
+        def __init__(self) -> None:
+            self.fs = _FakeMicrosandboxFs(tmp_path)
+
+        async def exec(self, cmd: str, args: list[str] | None = None, **_: Any) -> Any:
+            recording_calls.append((cmd, list(args or [])))
+            return SimpleNamespace(
+                stdout_text='\n__RESULT__ {"result": 9, "success": true}\n',
+                stderr_text="",
+                exit_code=0,
+                success=True,
+            )
+
+    for language, expected_cmd, expected_ext in (
+        ("javascript", "node", ".js"),
+        ("typescript", "npx", ".ts"),
+    ):
+        recording_calls.clear()
+        lang_env = MicrosandboxExecutionEnvironment(language=language)  # type: ignore[arg-type]
+        lang_env.sandbox = _RecordingSandbox()  # type: ignore[assignment]
+        res = await lang_env.execute("const _result = 9;")
+        assert res.success, res.error
+        assert res.result == 9  # noqa: PLR2004
+        cmd, args = recording_calls[0]
+        assert cmd == expected_cmd
+        assert args[-1].endswith(expected_ext)
+
+
 async def test_daytona_execute_passes_code_via_file(tmp_path: Path) -> None:
     fake = _FakeDaytonaSandbox(tmp_path)
     env = _make_daytona_env(fake)

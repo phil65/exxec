@@ -20,7 +20,14 @@ from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, 
 from exxec.exceptions import NotInitializedError
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
-from exxec.parse_output import wrap_command
+from exxec.parse_output import (
+    TYPESCRIPT_COMMAND,
+    hides_result_line,
+    parse_output,
+    strip_result_line,
+    wrap_code,
+    wrap_command,
+)
 from exxec.process_handle import DEFAULT_KILL_GRACE
 
 
@@ -401,24 +408,32 @@ class SshExecutionEnvironment(ExecutionEnvironment):
                 msg = f"Unsupported language: {self.language}"
                 raise ValueError(msg)  # noqa: TRY301
 
-            success = result.returncode == 0
+            raw_out, raw_err = result.stdout, result.stderr
+            stdout = raw_out.decode() if isinstance(raw_out, bytes) else (raw_out or "")
+            stderr = raw_err.decode() if isinstance(raw_err, bytes) else (raw_err or "")
+            execution_result, error_info = parse_output(stdout)
+            stdout = strip_result_line(stdout)
+            if result.returncode == 0 and error_info is None:
+                return ExecutionResult(
+                    result=execution_result,
+                    duration=time.time() - start_time,
+                    success=True,
+                    exit_code=result.returncode,
+                    stdout=stdout,
+                    stderr=stderr,
+                )
+
             return ExecutionResult(
-                result=result.stdout if success else None,
+                result=None,
                 duration=time.time() - start_time,
-                success=success,
-                error=result.stderr.decode()
-                if isinstance(result.stderr, bytes)
-                else result.stderr
-                if not success
-                else None,
-                error_type="RemoteExecutionError" if not success else None,
+                success=False,
+                error=error_info.get("error", stderr) if error_info else stderr,
+                error_type=error_info.get("type", "RemoteExecutionError")
+                if error_info
+                else "RemoteExecutionError",
                 exit_code=result.returncode,
-                stdout=result.stdout.decode()
-                if isinstance(result.stdout, bytes)
-                else result.stdout,
-                stderr=result.stderr.decode()
-                if isinstance(result.stderr, bytes)
-                else result.stderr,
+                stdout=stdout,
+                stderr=stderr,
             )
 
         except Exception as e:  # noqa: BLE001
@@ -454,7 +469,7 @@ class SshExecutionEnvironment(ExecutionEnvironment):
         self._ensure_connected()
         script_path = f"{self._new_script_path()}.py"
         try:
-            await self.write_file(script_path, code)
+            await self.write_file(script_path, wrap_code(code, language="python"))
             # Build uv run command with dependencies
             with_args = [arg for dep in self.dependencies for arg in ("--with", dep)]
             cmd = shlex.join(["uv", "run", *with_args, "python", script_path])
@@ -474,7 +489,7 @@ class SshExecutionEnvironment(ExecutionEnvironment):
         self._ensure_connected()
         script_path = f"{self._new_script_path()}.js"
         try:
-            await self.write_file(script_path, code)
+            await self.write_file(script_path, wrap_code(code, language="javascript"))
             return await self.run_in_working_dir(
                 shlex.join(["node", script_path]), timeout=self.default_command_timeout
             )
@@ -482,25 +497,15 @@ class SshExecutionEnvironment(ExecutionEnvironment):
             await self._remove_files(script_path)
 
     async def _execute_typescript(self, code: str) -> Any:
-        """Execute TypeScript code using ts-node or similar."""
+        """Execute TypeScript code using tsx."""
         self._ensure_connected()
-        base = self._new_script_path()
-        script_path, compiled_path = f"{base}.ts", f"{base}.js"
+        script_path = f"{self._new_script_path()}.ts"
         try:
-            await self.write_file(script_path, code)
-            # Try ts-node first, fall back to tsc + node
-            ts_node_result = await self.run("which ts-node")
-            if ts_node_result.returncode == 0:
-                cmd = shlex.join(["ts-node", script_path])
-            else:
-                # Compile (next to the script) and run
-                cmd = (
-                    f"{shlex.join(['npx', 'tsc', script_path])} && "
-                    f"{shlex.join(['node', compiled_path])}"
-                )
+            await self.write_file(script_path, wrap_code(code, language="typescript"))
+            cmd = shlex.join([*TYPESCRIPT_COMMAND, script_path])
             return await self.run_in_working_dir(cmd, timeout=self.default_command_timeout)
         finally:
-            await self._remove_files(script_path, compiled_path)
+            await self._remove_files(script_path)
 
     async def execute_command(
         self,
@@ -540,6 +545,7 @@ class SshExecutionEnvironment(ExecutionEnvironment):
         except Exception as e:  # noqa: BLE001
             return ExecutionResult.failed(e, start_time)
 
+    @hides_result_line
     async def stream_code(self, code: str) -> AsyncIterator[ExecutionEvent]:
         """Execute code and stream events over SSH."""
         connection = self._ensure_connected()

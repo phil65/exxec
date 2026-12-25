@@ -157,3 +157,53 @@ async def test_relative_file_paths_refer_to_the_working_directory(
     assert await env.get_file_content("data.txt") == b"x"
     await env.set_file_content(str(tmp_path / "absolute.txt"), "y")
     assert (tmp_path / "absolute.txt").read_text() == "y"
+
+
+async def test_execute_calls_main_reads_result_and_reports_errors(env: SshExecutionEnvironment):
+    main_res = await env.execute("async def main():\n    print('hi')\n    return 42\n")
+    assert main_res.success, main_res.error
+    assert main_res.result == 42  # noqa: PLR2004
+    assert main_res.stdout == "hi\n"
+
+    var_res = await env.execute("_result = 1 + 1")
+    assert var_res.success, var_res.error
+    assert var_res.result == 2  # noqa: PLR2004
+
+    err_res = await env.execute("def main():\n    raise ValueError('boom')")
+    assert err_res.success is False
+    assert err_res.result is None
+    assert err_res.error_type == "ValueError"
+    assert err_res.error is not None
+    assert "boom" in err_res.error
+
+
+async def test_stream_code_hides_result_line_and_reports_main_error(env: SshExecutionEnvironment):
+    events = [e async for e in env.stream_code("def main():\n    print('ok')\n    return 7\n")]
+    output = "".join(e.data for e in events if isinstance(e, OutputEvent))
+    assert output == "ok\n"
+    assert isinstance(events[-1], ProcessCompletedEvent)
+
+    err_code = "def main():\n    print('before')\n    raise ValueError('x')"
+    err_events = [e async for e in env.stream_code(err_code)]
+    err_output = "".join(e.data for e in err_events if isinstance(e, OutputEvent))
+    assert err_output == "before\n"
+    assert isinstance(err_events[-1], ProcessErrorEvent)
+    assert err_events[-1].error_type == "ValueError"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+async def test_execute_javascript_calls_main(ssh_server: int, tmp_path: Path):  # noqa: F811
+    from exxec.ssh_provider import SshExecutionEnvironment
+
+    async with SshExecutionEnvironment(
+        host="127.0.0.1",
+        port=ssh_server,
+        username="tester",
+        password="secret",
+        cwd=str(tmp_path),
+        language="javascript",
+        known_hosts=None,
+    ) as js_env:
+        res = await js_env.execute("async function main() { return 42; }")
+        assert res.success, res.error
+        assert res.result == 42  # noqa: PLR2004
