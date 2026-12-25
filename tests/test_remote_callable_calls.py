@@ -117,10 +117,12 @@ async def test_failures(remote_module: Any) -> None:
 async def test_functions_of_the_main_module(remote_module: Any, tmp_path: Path) -> None:
     script = tmp_path / "main.py"
     script.write_text(
-        "import asyncio\n"
+        "import asyncio, json, sys\n"
         "from exxec import LocalExecutionEnvironment\n"
         "from exxec.remote_callable import create_remote_callable\n"
-        "async def double(x):\n    print('working')\n    return {'doubled': x * 2}\n"
+        # `json` and `sys` are there without an import in the function
+        "async def double(x, text=json.dumps('working')):\n"
+        "    print(text, file=sys.stdout)\n    return {'doubled': x * 2}\n"
         "if __name__ == '__main__':\n"
         "    remote = create_remote_callable(double, LocalExecutionEnvironment)\n"
         "    print(asyncio.run(remote(4)))\n"
