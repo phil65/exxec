@@ -280,9 +280,10 @@ async def test_streaming_kill_reports_the_kill_to_a_waiter() -> None:
     assert await waiter == KILLED_EXIT_CODE
 
 
-def test_build_remote_command_line_rejects_invalid_env_names() -> None:
+@pytest.mark.parametrize("name", ["BAD NAME", "A;x", "A\n", ""])
+def test_build_remote_command_line_rejects_invalid_env_names(name: str) -> None:
     with pytest.raises(ValueError, match="Invalid environment variable names"):
-        build_remote_command_line("true", None, {"BAD NAME": "x"})
+        build_remote_command_line("true", None, {name: "x"})
 
 
 def test_build_command_line_quoting() -> None:
