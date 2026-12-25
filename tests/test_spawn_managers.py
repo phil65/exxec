@@ -235,12 +235,10 @@ async def test_leaving_the_environment_hangs_up_terminals() -> None:
         manager = env.get_pty_manager()
         assert isinstance(manager, SpawnPtyManager)
         info = await manager.create(command="bash", args=["--norc", "-i"])
+        # The bash of macOS drops what is typed before its first prompt
+        assert await _wait_for_output(manager, info.id, rb"[$#] ")
         await manager.write(info.id, b"sleep 300 & echo job-$!-\n")
-        job = None
-        for _ in range(200):
-            if job := re.search(rb"job-(\d+)-", manager._sessions[info.id].broadcaster.backlog):
-                break
-            await asyncio.sleep(0.05)
+        job = await _wait_for_output(manager, info.id, rb"job-(\d+)-")
         assert job is not None
         started = loop.time()
     assert loop.time() - started < 4  # noqa: PLR2004  # no grace period (5 s)
@@ -249,6 +247,16 @@ async def test_leaving_the_environment_hangs_up_terminals() -> None:
             break
         await asyncio.sleep(0.05)
     assert not _alive(int(job[1]))
+
+
+async def _wait_for_output(
+    manager: SpawnPtyManager, pty_id: str, pattern: bytes
+) -> re.Match[bytes] | None:
+    for _ in range(200):
+        if match := re.search(pattern, manager._sessions[pty_id].broadcaster.backlog):
+            return match
+        await asyncio.sleep(0.05)
+    return None
 
 
 def _alive(pid: int) -> bool:
