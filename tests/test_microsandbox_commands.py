@@ -138,6 +138,21 @@ async def test_timeout_is_passed_as_max_duration(monkeypatch):
     assert seen_kwargs[0]["max_duration"] == 420.0  # noqa: PLR2004
 
 
+async def test_local_sandboxes_work_with_an_sdk_without_contexts(monkeypatch):
+    class Sandbox:
+        async def stop(self) -> None:
+            pass
+
+        @classmethod
+        async def create(cls, _name: str, **_kwargs: Any) -> Sandbox:
+            return cls()
+
+    monkeypatch.setattr(microsandbox, "Sandbox", Sandbox)
+    monkeypatch.delattr(microsandbox, "RemoteContext")
+    async with MicrosandboxExecutionEnvironment() as env:
+        assert env.sandbox is not None
+
+
 async def test_api_key_selects_remote_context(monkeypatch):
     recorded: list[tuple[Any, dict[str, Any]]] = []
 

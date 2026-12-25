@@ -105,10 +105,12 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
             lifespan_handler: Async context manager for tool server (optional)
             dependencies: List of packages to install via pip / npm
             namespace: Prefix for the sandbox name (a unique suffix is appended)
-            api_key: API key for authentication (uses MSB_API_KEY env var if None)
+            api_key: Key for the Microsandbox cloud (SDK 0.8 or newer). If None, the SDK
+                decides: local, or the cloud with MSB_BACKEND=remote and MSB_API_KEY
             memory: Memory limit in MiB
             cpus: Number of virtual CPUs
-            timeout: Sandbox lifetime (and startup timeout) in seconds
+            timeout: Sandbox lifetime in seconds, also the limit for the start. The
+                sandbox is stopped then, even if it is in use
             language: Programming language to use
             image: OCI image (defaults to a slim image for the language)
             cwd: Working directory in the sandbox
@@ -158,12 +160,18 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
     async def __aenter__(self) -> Self:
         """Setup Microsandbox environment."""
         # Start tool server via base class
-        from microsandbox import RemoteContext, Sandbox
+        from microsandbox import Sandbox
 
         await super().__aenter__()
         async with self._cleanup_on_error():
             self._sandbox_name = f"{self.namespace}-{uuid.uuid4().hex[:12]}"
-            target = Sandbox.ctx(RemoteContext(api_key=self.api_key)) if self.api_key else Sandbox
+            if self.api_key:
+                # Since SDK 0.8: local sandboxes work with older ones too
+                from microsandbox import RemoteContext
+
+                target = Sandbox.ctx(RemoteContext(api_key=self.api_key))
+            else:
+                target = Sandbox
             self.sandbox = await asyncio.wait_for(
                 target.create(
                     self._sandbox_name,
