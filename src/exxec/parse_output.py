@@ -324,9 +324,9 @@ async function executeMain(): Promise<{{
     try {{
         let result: any;
         if (typeof main === 'function') {{
-                result = await main();
+            result = await main();
         }} else if (typeof _result !== 'undefined') {{
-                result = _result;
+            result = _result;
         }}
         return {{ result: result, success: true }};
     }} catch (error: any) {{
