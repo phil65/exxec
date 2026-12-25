@@ -52,6 +52,49 @@ async def test_pyodide_execution_state_persistence():
         assert result2.result == 84  # noqa: PLR2004
 
 
+async def test_pyodide_execute_calls_main_and_reads_result():
+    """Test execute() honors main() (sync/async) and _result while keeping expression fallback."""
+    async with PyodideExecutionEnvironment() as env:
+        async_res = await env.execute("async def main():\n    return 42\n")
+        assert async_res.success is True, async_res.error
+        assert async_res.result == 42  # noqa: PLR2004
+
+        sync_res = await env.execute("def main():\n    return 7\n")
+        assert sync_res.success is True, sync_res.error
+        assert sync_res.result == 7  # noqa: PLR2004
+
+        var_res = await env.execute("_result = 1 + 1")
+        assert var_res.success is True, var_res.error
+        assert var_res.result == 2  # noqa: PLR2004
+
+        # Subsequent expression-only call keeps last-expression semantics and doesn't re-run main()
+        expr_res = await env.execute("10 + 5")
+        assert expr_res.success is True, expr_res.error
+        assert expr_res.result == 15  # noqa: PLR2004
+
+        err_res = await env.execute("def main():\n    raise ValueError('boom')")
+        assert err_res.success is False
+        assert err_res.result is None
+        assert err_res.error is not None
+        assert "ValueError" in err_res.error
+        assert "boom" in err_res.error
+
+
+async def test_pyodide_main_runs_once():
+    """main() isn't called again if the code did that itself; its arguments are the code's."""
+    async with PyodideExecutionEnvironment() as env:
+        for call in ("if __name__ == '__main__':\n    main()", "main()"):
+            result = await env.execute(f"def main():\n    print('ran')\n    return 1\n{call}")
+            assert (result.result, result.stdout) == (1, "ran"), result.error
+        result = await env.execute(
+            "async def main(x):\n    print('ran')\n    return x\nawait main(4)"
+        )
+        assert (result.result, result.stdout) == (4, "ran"), result.error
+        # Later code in the session has a `_result` of its own and none of our names
+        assert (await env.execute("_result = 'later'")).result == "later"
+        assert (await env.execute("[n for n in globals() if 'exxec' in n]")).result == []
+
+
 async def test_pyodide_execution_error_handling():
     """Test error handling for syntax errors."""
     code = "x = 5; y = x +"

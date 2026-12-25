@@ -75,7 +75,7 @@ docker = ["testcontainers>=4.15.0"]  # 4.15: get_container_id()
 e2b = ["e2b>=2.62.0"]  # 2.62: commands.run(retain_output=)
 hopx = ["hopx-ai>=0.3.8"]
 microsandbox = ["microsandbox>=0.6.9"]
-modal = ["modal>=1.4.0", "websockets>=15.0.0"]  # 1.4: sandbox.filesystem
+modal = ["anyenv[httpx2]>=4.0.0", "modal>=1.4.0", "websockets>=15.0.0"]  # 1.4: sandbox.filesystem
 sprites = ["sprites-py>=0.5.1"]
 ssh = ["asyncssh>=2.21", "sshfs>=2026.8.0"]
 vercel = ["vercel>=0.13.0", "anyio>=4.0"]  # 0.13: vercel-sandbox 1.x (output as bytes)

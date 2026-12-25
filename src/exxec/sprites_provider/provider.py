@@ -82,7 +82,7 @@ class SpritesExecutionEnvironment(ExecutionEnvironment):
             lifespan_handler: Async context manager for tool server (optional)
             dependencies: List of packages to install via pip / npm
             name: Sprite name (auto-generated if None)
-            timeout: Default command timeout in seconds
+            timeout: HTTP request timeout in seconds for the Sprites API client
             default_command_timeout: Default timeout for command execution in seconds.
                 If None, commands run without timeout unless explicitly specified.
             keep_alive: Keep sprite running after exiting context manager
@@ -272,7 +272,7 @@ class SpritesExecutionEnvironment(ExecutionEnvironment):
             stdout = result.stdout.decode("utf-8", errors="replace") if result.stdout else ""
             stderr = result.stderr.decode("utf-8", errors="replace") if result.stderr else ""
 
-            execution_result, error_info = parse_output(stdout)
+            execution_result, error_info = parse_output(stdout, result.returncode)
             stdout = strip_result_line(stdout)
             if result.returncode == 0 and error_info is None:
                 return ExecutionResult(
@@ -289,7 +289,7 @@ class SpritesExecutionEnvironment(ExecutionEnvironment):
                 duration=time.time() - start_time,
                 success=False,
                 exit_code=result.returncode,
-                error=(error_info or {}).get("error", "Command execution failed"),
+                error=(error_info or {}).get("error", stderr or "Command execution failed"),
                 error_type=(error_info or {}).get("type", "ExecutionError"),
                 stdout=stdout,
                 stderr=stderr,

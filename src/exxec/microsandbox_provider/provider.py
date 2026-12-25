@@ -18,7 +18,14 @@ from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, 
 from exxec.exceptions import NotInitializedError
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
-from exxec.parse_output import npm_install_command
+from exxec.parse_output import (
+    TYPESCRIPT_COMMAND,
+    get_script_path,
+    npm_install_command,
+    parse_output,
+    strip_result_line,
+    wrap_code,
+)
 
 
 if TYPE_CHECKING:
@@ -47,6 +54,19 @@ def _inject_env_vars_to_code(env_vars: dict[str, str], code: str) -> str:
     for key, value in env_vars.items():
         env_setup += f"os.environ[{key!r}] = {value!r}\n"
     return env_setup + code
+
+
+def _get_execution_command(language: Language, script_path: str) -> tuple[str, list[str]]:
+    """Get interpreter executable and arguments for the language."""
+    match language:
+        case "python":
+            return "python", [script_path]
+        case "javascript":
+            return "node", [script_path]
+        case "typescript":
+            return TYPESCRIPT_COMMAND[0], [*TYPESCRIPT_COMMAND[1:], script_path]
+        case _:
+            return "python", [script_path]
 
 
 DEFAULT_IMAGES: dict[str, str] = {
@@ -85,10 +105,12 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
             lifespan_handler: Async context manager for tool server (optional)
             dependencies: List of packages to install via pip / npm
             namespace: Prefix for the sandbox name (a unique suffix is appended)
-            api_key: API key for authentication (uses MSB_API_KEY env var if None)
+            api_key: Key for the Microsandbox cloud (SDK 0.8 or newer). If None, the SDK
+                decides: local, or the cloud with MSB_BACKEND=remote and MSB_API_KEY
             memory: Memory limit in MiB
             cpus: Number of virtual CPUs
-            timeout: Sandbox start timeout in seconds
+            timeout: Sandbox lifetime in seconds, also the limit for the start. The
+                sandbox is stopped then, even if it is in use
             language: Programming language to use
             image: OCI image (defaults to a slim image for the language)
             cwd: Working directory in the sandbox
@@ -143,8 +165,15 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
         await super().__aenter__()
         async with self._cleanup_on_error():
             self._sandbox_name = f"{self.namespace}-{uuid.uuid4().hex[:12]}"
+            if self.api_key:
+                # Since SDK 0.8: local sandboxes work with older ones too
+                from microsandbox import RemoteContext
+
+                target = Sandbox.ctx(RemoteContext(api_key=self.api_key))
+            else:
+                target = Sandbox
             self.sandbox = await asyncio.wait_for(
-                Sandbox.create(
+                target.create(
                     self._sandbox_name,
                     image=self.image or DEFAULT_IMAGES.get(self.language, DEFAULT_IMAGES["python"]),
                     memory=self.memory,
@@ -153,6 +182,7 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
                     # Only the configured variables: the host environment is meaningless in the VM.
                     env=self.env_vars or None,
                     ephemeral=True,
+                    max_duration=self.timeout,
                 ),
                 timeout=self.timeout,
             )
@@ -222,22 +252,27 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
         """Execute code in the Microsandbox environment."""
         sandbox = self._ensure_initialized()
         start_time = time.time()
-        script_path = f"/tmp/exxec-{uuid.uuid4().hex}.py"
+        script_path = get_script_path(self.language)
         written = False
         try:
-            # Inject environment variables into code for Python
+            wrapped_code = wrap_code(code, language=self.language)
+            # Inject environment variables into the outer wrapper for Python
             if self.language == "python":
-                code = _inject_env_vars_to_code(self.get_env() or {}, code)
-            await sandbox.fs.write(script_path, code.encode("utf-8"))
+                wrapped_code = _inject_env_vars_to_code(self.get_env() or {}, wrapped_code)
+            await sandbox.fs.write(script_path, wrapped_code.encode("utf-8"))
             written = True
-            execution = await sandbox.exec("python", [script_path])
+            cmd, args = _get_execution_command(self.language, script_path)
+            execution = await sandbox.exec(cmd, args, cwd=self.cwd, env=self.get_env() or None)
             stdout = execution.stdout_text
             stderr = execution.stderr_text
-            if execution.success:
+            execution_result, error_info = parse_output(stdout, execution.exit_code)
+            stdout = strip_result_line(stdout)
+            if execution.success and error_info is None:
                 return ExecutionResult(
-                    result=stdout if stdout else None,
+                    result=execution_result,
                     duration=time.time() - start_time,
                     success=True,
+                    exit_code=execution.exit_code,
                     stdout=stdout,
                     stderr=stderr,
                 )
@@ -246,8 +281,13 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
                 result=None,
                 duration=time.time() - start_time,
                 success=False,
-                error=stderr or "Code execution failed",
-                error_type="ExecutionError",
+                exit_code=execution.exit_code,
+                error=error_info.get("error", stderr or "Code execution failed")
+                if error_info
+                else (stderr or "Code execution failed"),
+                error_type=error_info.get("type", "ExecutionError")
+                if error_info
+                else "ExecutionError",
                 stdout=stdout,
                 stderr=stderr,
             )

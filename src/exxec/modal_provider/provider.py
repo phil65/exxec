@@ -318,7 +318,7 @@ class ModalExecutionEnvironment(ExecutionEnvironment):
             await process.wait.aio()
             stdout = await process.stdout.read.aio() if process.stdout else ""
             stderr = await process.stderr.read.aio() if process.stderr else ""
-            execution_result, error_info = parse_output(stdout)
+            execution_result, error_info = parse_output(stdout, process.returncode)
             stdout = strip_result_line(stdout)
             if process.returncode == 0 and error_info is None:
                 return ExecutionResult(

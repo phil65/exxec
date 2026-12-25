@@ -520,7 +520,8 @@ class MicrosandboxExecutionEnvironmentConfig(BaseExecutionEnvironmentConfig):
     """Prefix for the sandbox name (a unique suffix is appended)."""
 
     api_key: SecretStr | None = Field(default=None, title="API Key")
-    """API key for authentication (uses MSB_API_KEY env var if None)."""
+    """Key for the Microsandbox cloud. If None, the SDK decides: local, or the cloud
+    with MSB_BACKEND=remote and MSB_API_KEY."""
 
     memory: int = Field(default=512, ge=128, title="Memory (MiB)")
     """Memory limit in MiB."""
@@ -992,10 +993,10 @@ class SpritesExecutionEnvironmentConfig(BaseExecutionEnvironmentConfig):
     timeout: float = Field(
         default=300.0,
         gt=0.0,
-        title="Default Timeout",
+        title="HTTP Request Timeout",
         examples=[300.0, 600.0],
     )
-    """Default command timeout in seconds."""
+    """HTTP request timeout in seconds for the Sprites API client."""
 
     keep_alive: bool = Field(default=False, title="Keep Alive")
     """Keep sprite running after exiting context manager."""

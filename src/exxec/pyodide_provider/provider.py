@@ -1,5 +1,6 @@
 """Pyodide execution environment using Deno subprocess with JSON-RPC protocol."""
 
+import ast
 import asyncio
 import contextlib
 import shutil
@@ -13,6 +14,7 @@ from exxec.base import ExecutionEnvironment
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
+from exxec.parse_output import PYTHON_RUNNER
 
 
 if TYPE_CHECKING:
@@ -27,6 +29,84 @@ if TYPE_CHECKING:
 
 
 logger = get_logger(__name__)
+
+_PYODIDE_RUNNER = (
+    PYTHON_RUNNER
+    + """
+async def run_in_session(source, namespace, defines_main):
+    # Like run_script(), but an event loop is running already and `await` is allowed
+    run = Run(namespace)
+    code = run.compiled(source, "<exec>", ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+    namespace[TRACK] = run.track
+    try:
+        waiting = eval(code, namespace)
+        if waiting is not None:
+            await waiting
+        # Not the main() of earlier code in this session
+        return await run.result() if defines_main else namespace.get("_result")
+    except SystemExit as e:
+        if exit_status(e) != 0:
+            raise
+    finally:
+        namespace.pop(TRACK, None)
+"""
+)
+
+
+def _run_in_session(code: str, tree: ast.Module, *, defines_main: bool) -> str:
+    """Code that runs `code` in the session's namespace and ends with its result.
+
+    `main()` is called unless the code does that itself, as in the other environments.
+    """
+    imported: dict[str, None] = {}  # in order, for packages the server installs
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(dict.fromkeys(alias.name for alias in node.names))
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            imported[node.module] = None
+    # Not run: the server looks here for missing packages, not into the string below
+    imports = f"if False:\n    import {', '.join(imported)}\n" if imported else ""
+    runner = f"{_PYODIDE_RUNNER}\nrunning = run_in_session(source, namespace, {defines_main})"
+    return f"""{imports}
+def _exxec_run():
+    names = {{"__name__": "exxec_runner", "source": {code!r}, "namespace": globals()}}
+    del names["namespace"]["_exxec_run"]
+    exec({runner!r}, names)
+    return names["running"]
+await _exxec_run()
+"""
+
+
+def _assigns_name_at_module_level(nodes: list[ast.stmt], target: str) -> bool:
+    """Whether module-level statements (skipping nested defs/classes) store to `target`."""
+    stack: list[ast.AST] = list(nodes)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(node, ast.Name) and node.id == target and isinstance(node.ctx, ast.Store):
+            return True
+        stack.extend(ast.iter_child_nodes(node))
+    return False
+
+
+def _prepare_pyodide_code(code: str) -> str:
+    """Make `main()` or `_result` the result when `code` defines one of them.
+
+    Snippets that do neither are returned unchanged so Pyodide's last-expression result,
+    session persistence, and `autoInstallImports` work unaltered.
+    """
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code
+    defines_main = any(
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "main"
+        for node in tree.body
+    )
+    if defines_main or _assigns_name_at_module_level(tree.body, "_result"):
+        return _run_in_session(code, tree, defines_main=defines_main)
+    return code
 
 
 class PyodideExecutionEnvironment(ExecutionEnvironment):
@@ -310,7 +390,8 @@ class PyodideExecutionEnvironment(ExecutionEnvironment):
                 await self._ensure_server()
                 try:
                     async with asyncio.timeout(self.timeout):
-                        result = await self._request("execute", {"code": code})
+                        prepared = _prepare_pyodide_code(code)
+                        result = await self._request("execute", {"code": prepared})
                 except TimeoutError, asyncio.CancelledError:
                     self._interrupt()
                     raise
@@ -340,7 +421,7 @@ class PyodideExecutionEnvironment(ExecutionEnvironment):
         process_id = f"pyodide_{self._request_id + 1}"
 
         try:
-            events = self._stream_request("stream", {"code": code})
+            events = self._stream_request("stream", {"code": _prepare_pyodide_code(code)})
             async with contextlib.aclosing(events):
                 async for event in events:
                     event_type = event.get("type")

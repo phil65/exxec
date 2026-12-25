@@ -318,3 +318,219 @@ async def test_terminal_session_over_ssh(ssh_env: SshExecutionEnvironment) -> No
         await term.resize(PtySize(rows=30, cols=100))
         await term.send_line("stty size")
         await term.wait_for("30 100")
+
+
+async def _make_no_signal_server(
+    *, block_kill_helpers: bool = False
+) -> tuple[asyncssh.SSHAcceptor, int, list[ProcessHandle]]:
+    """SSH server that refuses signal requests like OpenSSH root logins / forced commands."""
+    spawned: list[ProcessHandle] = []
+
+    async def serve(process: asyncssh.SSHServerProcess[bytes]) -> None:
+        command = process.command or ""
+        if block_kill_helpers and "kill " in command:
+            process.exit(1)
+            return
+        async with (
+            LocalExecutionEnvironment(default_command_timeout=None) as env,
+            await env.spawn("/bin/sh", ["-c", command]) as handle,
+        ):
+            spawned.append(handle)
+
+            async def pump_out() -> None:
+                with contextlib.suppress(Exception):
+                    async for chunk in handle.output():
+                        process.stdout.write(chunk)
+
+            async def pump_in() -> None:
+                while True:
+                    try:
+                        data = await process.stdin.read(65536)
+                    except (
+                        asyncssh.SignalReceived,
+                        asyncssh.TerminalSizeChanged,
+                        asyncssh.BreakReceived,
+                    ):
+                        # Refuse signals (OpenSSH root login / forced command behavior).
+                        continue
+                    except Exception:  # noqa: BLE001
+                        return
+                    if not data:
+                        await handle.close_stdin()
+                        return
+                    await handle.write(data)
+
+            out_task = asyncio.create_task(pump_out())
+            in_task = asyncio.create_task(pump_in())
+            code = await handle.wait()
+            await out_task
+            in_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await in_task
+        if code in SIGNALS_BY_EXIT_CODE:
+            process.exit_with_signal(SIGNALS_BY_EXIT_CODE[code])
+        else:
+            process.exit(code)
+
+    host_key = asyncssh.generate_private_key("ssh-ed25519")
+    server = await asyncssh.listen(
+        "127.0.0.1",
+        0,
+        server_host_keys=[host_key],
+        server_factory=_PasswordServer,
+        process_factory=serve,
+        sftp_factory=True,
+        encoding=None,
+        line_editor=False,
+    )
+    port = server.sockets[0].getsockname()[1]
+    return server, port, spawned
+
+
+async def test_kill_and_timeout_when_server_refuses_signals(tmp_path: Path) -> None:
+    """When sshd refuses signal requests, kill() and stream_command timeouts use pidfile kill."""
+    from exxec.events import ProcessErrorEvent
+    from exxec.ssh_provider import SshExecutionEnvironment
+
+    server, port, spawned = await _make_no_signal_server()
+    try:
+        async with SshExecutionEnvironment(
+            host="127.0.0.1",
+            port=port,
+            username="tester",
+            password="secret",
+            cwd=str(tmp_path),
+            known_hosts=None,
+        ) as env:
+            # 1. spawn() + kill() terminates the remote process via pidfile (TERM -> 143)
+            handle = await env.spawn("sleep", ["8"])
+            async with handle:
+                async with asyncio.timeout(3.0):
+                    code = await handle.kill(grace=0.5)
+                assert code == 143  # noqa: PLR2004
+            assert spawned[-1].returncode is not None
+
+            # 2. Process ignoring TERM escalates to KILL via pidfile and actually dies
+            script = (
+                "import signal, time\n"
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                "print('ready', flush=True)\n"
+                "time.sleep(8)\n"
+            )
+            handle = await env.spawn(PY, ["-c", script])
+            async with handle:
+                await read_until(handle.output(), b"ready")
+                async with asyncio.timeout(3.0):
+                    code = await handle.kill(grace=0.3)
+                assert code == 137  # noqa: PLR2004
+            assert spawned[-1].returncode is not None
+
+            # 3. stream_command timeout ends promptly and kills the remote process
+            before_count = len(spawned)
+            async with asyncio.timeout(3.0):
+                events = [e async for e in env.stream_command("sleep 8", timeout=0.4)]
+            assert isinstance(events[-1], ProcessErrorEvent)
+            assert events[-1].error_type == "TimeoutError"
+            assert spawned[before_count].returncode is not None
+    finally:
+        for h in spawned:
+            with contextlib.suppress(Exception):
+                await h.send_signal("KILL")
+        server.close()
+        await server.wait_closed()
+
+
+async def test_kill_bounds_wait_closed_when_channel_stays_open() -> None:
+    """When sshd won't close the channel while a child lives, kill() and aclose() don't hang."""
+    from types import SimpleNamespace
+    from typing import Any
+
+    from exxec.ssh_provider.process_handle import SshProcessHandle
+
+    never_closed = asyncio.Event()
+
+    class StubbornProcess:
+        exit_signal = None
+        exit_status = None
+        closed = False
+
+        def send_signal(self, _sig: str) -> None:
+            pass
+
+        def close(self) -> None:
+            self.closed = True
+
+        async def wait_closed(self) -> None:
+            await never_closed.wait()
+
+    class RefusingConnection:
+        async def run(self, *_args: Any, **_kwargs: Any) -> Any:
+            return SimpleNamespace(returncode=1, stdout="", stderr="refused")
+
+    handle = SshProcessHandle(
+        StubbornProcess(),  # type: ignore[arg-type]
+        size=None,
+        connection=RefusingConnection(),  # type: ignore[arg-type]
+        pidfile="/tmp/.exxec-nonexistent.pid",
+    )
+    async with asyncio.timeout(4.0):
+        async with handle:
+            code = await handle.kill(grace=0.1)
+    assert code == 137  # noqa: PLR2004
+
+
+async def test_program_gets_each_signal_once(ssh_env: SshExecutionEnvironment) -> None:
+    """Also if the program goes on: many break off their cleanup at a second signal."""
+    script = (
+        "import signal, time\n"
+        "signal.signal(signal.SIGTERM, lambda *_: print('got it', flush=True))\n"
+        "print('ready', flush=True)\n"
+        "end = time.monotonic() + 1.5\n"
+        "while time.monotonic() < end: time.sleep(0.05)\n"
+    )
+    async with await ssh_env.spawn(PY, ["-c", script]) as handle:
+        output = b""
+        async for chunk in handle.output():
+            if b"ready" in chunk:
+                await handle.send_signal("TERM")
+            output += chunk
+        assert output.count(b"got it") == 1
+        assert await handle.wait() == 0
+
+
+async def test_kill_ends_if_something_keeps_the_channel_open() -> None:
+    """The command has ended, but e.g. a server it started still has its output."""
+    from exxec.ssh_provider.process_handle import SshProcessHandle
+
+    class EndedProcess:
+        exit_signal = None
+        exit_status = 3
+
+        def send_signal(self, _sig: str) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+        async def wait_closed(self) -> None:
+            await asyncio.Event().wait()
+
+    handle = SshProcessHandle(EndedProcess(), size=None)  # type: ignore[arg-type]
+    async with asyncio.timeout(4.0):
+        assert await handle.kill() == 3  # noqa: PLR2004
+        await handle.aclose()
+
+
+async def test_shell_without_a_pid_variable() -> None:
+    """The command must also start in fish, which refuses a line that has `$$`."""
+    from exxec.ssh_provider.process_handle import SshProcessHandle
+
+    lines: list[str] = []
+
+    class Connection:
+        async def create_process(self, command: str, **_kwargs: object) -> object:
+            lines.append(command)
+            return object()
+
+    await SshProcessHandle.start(Connection(), "exec true", size=None)  # type: ignore[arg-type]
+    assert "$$" not in lines[0]

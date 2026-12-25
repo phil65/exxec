@@ -97,6 +97,10 @@ class ModalProcessHandle(ProcessHandle):
         setup = 'echo $$ > "$0"'
         if size is not None:
             setup = f'stty rows {size.rows} cols {size.cols} 2>/dev/null; tty > "$0.tty"; {setup}'
+        else:
+            # Modal's StreamType.STDOUT prints to the host's stdout instead of merging into
+            # process.stdout; merge inside the container before replacing the shell.
+            setup = f"exec 2>&1; {setup}"
         # `$0` is the state file; "$@" is the target argv, which replaces the shell.
         wrapped = ["sh", "-c", f'{setup} && exec "$@"', state_file, *argv]
         process = await sandbox.exec.aio(
@@ -105,7 +109,7 @@ class ModalProcessHandle(ProcessHandle):
             env=dict(env) if env else None,
             text=False,
             stdout=StreamType.PIPE,
-            stderr=StreamType.STDOUT,
+            stderr=StreamType.DEVNULL,
             pty=size is not None,
         )
         return cls(sandbox, process, state_file, size)

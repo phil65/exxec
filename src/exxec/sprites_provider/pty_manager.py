@@ -5,16 +5,35 @@ using the Sprites SDK's WebSocket command execution with TTY mode.
 """
 
 import asyncio
+import contextlib
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from exxec.pty_manager import BasePtyManager, PtyInfo, PtySize
 
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+    from typing import BinaryIO
 
     from sprites import Sprite
+
+
+class _PtyOutputSink:
+    """File-like writer passed as `Cmd.stdout` to receive live TTY output bytes."""
+
+    def __init__(self, buffer: list[bytes], event: asyncio.Event) -> None:
+        self._buffer = buffer
+        self._event = event
+        self.ws_cmd: Any = None
+
+    def write(self, data: bytes) -> int:
+        if data:
+            self._buffer.append(bytes(data))
+            self._event.set()
+            if self.ws_cmd is not None:
+                self.ws_cmd._stdout_buffer.clear()
+        return len(data)
 
 
 @dataclass
@@ -48,20 +67,17 @@ class SpritesPtyManager(BasePtyManager):
         self._sprites_sessions: dict[str, SpritesPtySession] = {}
 
     async def _read_loop(self, session: SpritesPtySession) -> None:
-        """Background task to wait for command completion and collect output."""
+        """Background task to wait for command completion and wake readers."""
         try:
             ws_cmd = session.ws_cmd
             if ws_cmd is None:
                 return
             await ws_cmd.wait()
-            # Collect any remaining buffered output
-            stdout = ws_cmd.get_stdout()
-            if stdout:
-                session._output_buffer.append(stdout)
-                session._output_event.set()
-            session.info.status = "exited"
         except Exception:  # noqa: BLE001
+            pass
+        finally:
             session.info.status = "exited"
+            session._output_event.set()
 
     async def create(
         self,
@@ -94,12 +110,18 @@ class SpritesPtyManager(BasePtyManager):
         # Build the full command args list
         full_args = [command, *args]
 
+        # Capture raw terminal bytes via Cmd.stdout (text frames are control JSON)
+        output_buffer: list[bytes] = []
+        output_event = asyncio.Event()
+        sink = _PtyOutputSink(output_buffer, output_event)
+
         # Create a Cmd with TTY mode
         cmd = Cmd(
             sprite=self._sprite,
             args=full_args,
             cwd=cwd,
             env=env,
+            stdout=cast("BinaryIO", sink),
             tty=True,
             tty_rows=size.rows,
             tty_cols=size.cols,
@@ -107,16 +129,7 @@ class SpritesPtyManager(BasePtyManager):
 
         # Create WSCommand and start it
         ws_cmd = WSCommand(cmd)
-
-        # Set up output capture
-        output_buffer: list[bytes] = []
-        output_event = asyncio.Event()
-
-        def on_text_message(data: bytes) -> None:
-            output_buffer.append(data)
-            output_event.set()
-
-        ws_cmd.text_message_handler = on_text_message
+        sink.ws_cmd = ws_cmd
         await ws_cmd.start()
 
         info = PtyInfo(
@@ -201,13 +214,6 @@ class SpritesPtyManager(BasePtyManager):
             msg = f"PTY session {pty_id} not found"
             raise KeyError(msg)
 
-        # Also check the WSCommand's internal stdout buffer
-        if session.ws_cmd:
-            ws_stdout = session.ws_cmd.get_stdout()
-            if ws_stdout:
-                session._output_buffer.append(ws_stdout)
-                session.ws_cmd._stdout_buffer.clear()
-
         if not session._output_buffer:
             try:
                 await asyncio.wait_for(session._output_event.wait(), timeout=0.1)
@@ -218,7 +224,9 @@ class SpritesPtyManager(BasePtyManager):
             data = b"".join(session._output_buffer)
             session._output_buffer.clear()
             session._output_event.clear()
-            return data[:size] if len(data) > size else data
+            if rest := data[size:]:
+                session._output_buffer.append(rest)
+            return data[:size]
 
         return b""
 
@@ -239,17 +247,19 @@ class SpritesPtyManager(BasePtyManager):
             msg = f"PTY session {pty_id} not found"
             raise KeyError(msg)
 
-        while session.info.status == "running":
-            try:
-                await asyncio.wait_for(session._output_event.wait(), timeout=0.5)
-            except TimeoutError:
-                continue
-
+        while True:
+            # Checked first: what arrived before the program ended is still delivered
+            running = session.info.status == "running"
+            session._output_event.clear()
             if session._output_buffer:
                 data = b"".join(session._output_buffer)
                 session._output_buffer.clear()
-                session._output_event.clear()
                 yield data
+            elif not running:
+                return
+            else:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(session._output_event.wait(), timeout=0.5)
 
     async def kill(self, pty_id: str) -> bool:
         """Kill a PTY session.
