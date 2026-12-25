@@ -22,6 +22,7 @@ from exxec.log import get_logger
 from exxec.models import ExecutionResult
 from exxec.parse_output import (
     TYPESCRIPT_COMMAND,
+    has_top_level_await,
     hides_result_line,
     parse_output,
     strip_result_line,
@@ -47,6 +48,9 @@ logger = get_logger(__name__)
 NEW_SESSION = sys.platform != "win32"
 """Start subprocesses in their own session, so a timeout can kill the whole group."""
 _READ_CHUNK_SIZE = 65536
+_MAX_CODE_ARGUMENT = 100_000
+"""Longer TypeScript code goes through stdin. Linux allows 128 KiB for one argument, and tsx
+hands the code on as one, a bit longer."""
 
 PYTHON_EXECUTABLES = [
     "python3",
@@ -367,11 +371,17 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
         return ExecutionResult(result=outcome.result, duration=duration, success=True)
 
     async def _start_code_process(
-        self, *, stderr: Literal["pipe", "stdout"]
-    ) -> asyncio.subprocess.Process:
-        """Start the interpreter for isolated code, through `wrap_argv()` (sandboxes)."""
+        self, code: str, *, stderr: Literal["pipe", "stdout"]
+    ) -> tuple[asyncio.subprocess.Process, bytes]:
+        """Start the interpreter for isolated code, through `wrap_argv()` (sandboxes).
+
+        Returns:
+            The process, and what it has to get on stdin
+        """
+        script = wrap_code(code, self.language)
+        arguments = self._get_code_arguments(code, script)
         process = await create_process(
-            *self.wrap_argv(self._get_subprocess_args()),
+            *self.wrap_argv([*self._get_subprocess_args(), *arguments]),
             stdin="pipe",
             stdout="pipe",
             stderr=stderr,
@@ -382,7 +392,7 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
         self._track_group(process.pid)
         self.process = process
         self._processes.add(process)
-        return process
+        return process, b"" if arguments else script.encode()
 
     async def _finish_process(
         self, process: asyncio.subprocess.Process, *, finished: bool = False
@@ -402,11 +412,10 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
         process: asyncio.subprocess.Process | None = None
         finished = False
         try:
-            wrapped_code = wrap_code(code, self.language)
-            process = await self._start_code_process(stderr="pipe")
+            process, stdin_data = await self._start_code_process(code, stderr="pipe")
             try:
                 stdout_data, stderr_data = await asyncio.wait_for(
-                    process.communicate(wrapped_code.encode()),
+                    process.communicate(stdin_data),
                     timeout=self.default_command_timeout,
                 )
                 finished = True
@@ -469,6 +478,21 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
                 return ["tsx"] if shutil.which("tsx") else [*TYPESCRIPT_COMMAND]
             case _:
                 return [self.executable]
+
+    def _get_code_arguments(self, code: str, script: str) -> list[str]:
+        """Return the arguments that hand over the script, if it doesn't go through stdin.
+
+        tsx doesn't translate code from stdin: Node gets it as it is, and knows simple types
+        at most (since 22.18). As with stdin, imports are relative to the working directory.
+        """
+        if self.language != "typescript":
+            return []
+        if len(script.encode("ascii", "backslashreplace")) > _MAX_CODE_ARGUMENT:
+            return []
+        # Like Node: a script (CommonJS) unless it has to be a module
+        is_module = has_top_level_await(code) or "import.meta" in code
+        options = ["--input-type=module"] if is_module else []
+        return [*options, "--eval", script]
 
     def wrap_command(self, command: str) -> str:
         """Wrap a shell command before execution.
@@ -663,7 +687,7 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
     ) -> AsyncIterator[ExecutionEvent]:
         """Execute code in subprocess and stream events."""
         try:
-            process = await self._start_code_process(stderr="stdout")
+            process, stdin_data = await self._start_code_process(code, stderr="stdout")
         except Exception as e:  # noqa: BLE001
             yield ProcessErrorEvent.failed(e, process_id=process_id)
             return
@@ -671,8 +695,7 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
         timeout = self.default_command_timeout
         try:
             if process.stdin:
-                wrapped_code = wrap_code(code, self.language)
-                process.stdin.write(wrapped_code.encode())
+                process.stdin.write(stdin_data)
                 process.stdin.close()
 
             # One deadline for the whole run: steady output doesn't extend it. (No

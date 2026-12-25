@@ -405,6 +405,56 @@ not have. ts-node also crashes with TypeScript 7, which `npm i ts-node` brings a
 """
 
 
+_JS_TEXT = re.compile(
+    r"""//[^\n]*|/\*.*?\*/|`(?:\\.|[^`\\])*`|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"
+    |(?<=[(=,:!&|?;\[{}\n])\ ?/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/""",
+    re.DOTALL | re.VERBOSE,
+)
+_JS_BLOCK = re.compile(r"\b(?:if|for|while|switch|catch)\b[^()]*\(")
+_JS_FUNCTION = re.compile(r"(?:=>|\)\s*(?::[^=;]*)?|\bclass\b[^;]*)\s*$")
+
+
+def has_top_level_await(code: str) -> bool:
+    """Whether JavaScript or TypeScript code waits outside of functions.
+
+    That makes it a module. This is a guess by the braces, not a parser.
+    """
+
+    def without_text(match: re.Match[str]) -> str:
+        is_template = match[0].startswith("`") and re.search(r"\$\{[^}]*\bawait\b", match[0])
+        return " await " if is_template else " "
+
+    code = _JS_TEXT.sub(without_text, code)
+    code = re.sub(r"<\s*\{[^{}]*\}[^<>;{}]*>", " ", code)  # types: `Promise<{ name: string }>`
+    in_function = [False]  # for each open brace
+    previous, start = "", 0
+    for token in re.finditer(r"[{}]|(?<![.\w$])await\b(?!\s*:)", code):
+        before = code[start : token.start()]
+        match token[0]:
+            case "await":
+                if not in_function[-1] and not re.search(r"=>\s*[^;\n]*$", before):
+                    return True
+                continue
+            case "}":
+                in_function = in_function[:-1] or [False]
+            case _:
+                in_function.append(in_function[-1] or _opens_function(before, previous))
+        previous, start = token[0], token.end()
+    return False
+
+
+def _opens_function(before: str, previous_brace: str) -> bool:
+    """Whether a brace starts a function or class, judging by the text since the last one."""
+    # `if (...) {`: only the one parenthesis is closed
+    blocks = [before[match.end() :] for match in _JS_BLOCK.finditer(before)]
+    if blocks and blocks[-1].count(")") == blocks[-1].count("(") + 1:
+        return False
+    # After an object as return type: `(): { name: string } {`
+    if previous_brace == "}" and not before.strip(" "):
+        return True
+    return _JS_FUNCTION.search(before) is not None
+
+
 def wrap_typescript_code(code: str) -> str:
     """Wrap TypeScript code for execution (see `TYPESCRIPT_COMMAND`)."""
     return f"""
