@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 import asyncio
 import contextlib
 import os
+import re
 from typing import TYPE_CHECKING, ClassVar, Literal, Self
 
 from exxec.log import get_logger
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
 
     from exxec.events import ExecutionEvent
     from exxec.models import ExecutionResult, ServerInfo
+    from exxec.pep723 import ScriptMetadata
     from exxec.process_handle import ProcessHandle
     from exxec.pty_manager import PtyManagerProtocol, PtySize
     from exxec.spawn_pty_manager import SpawnPtyManager
@@ -444,6 +446,26 @@ class ExecutionEnvironment(ABC):
                 yield event.data
 
     @classmethod
+    def _for_script(cls, metadata: ScriptMetadata, **kwargs: Any) -> Self:
+        """Create the environment that runs a PEP 723 script."""
+        return cls(dependencies=metadata.dependencies, **kwargs)
+
+    async def _python_version(self) -> str | None:
+        """Version of the Python that `execute()` uses, None if it can't be found out."""
+        code = "import platform\n_result = platform.python_version()\nprint(_result)"
+        result = await self.execute(code)
+        # Not every provider returns `_result`
+        lines = (result.stdout or str(result.result or "")).split()
+        return next((line for line in lines if re.match(r"\d+\.\d+", line)), None)
+
+    async def _check_script(self, metadata: ScriptMetadata) -> None:
+        """Raise if the script asks for another Python version."""
+        from exxec.pep723 import check_python_version
+
+        if metadata.python_version and (version := await self._python_version()):
+            check_python_version(metadata.python_version, "<script>", version)
+
+    @classmethod
     async def execute_script(cls, script_content: str, **kwargs: Any) -> ExecutionResult:
         """Execute a PEP 723 script with automatic dependency management.
 
@@ -458,11 +480,13 @@ class ExecutionEnvironment(ABC):
 
         Raises:
             ScriptError: If the script metadata is invalid or malformed
+            DependencyError: If the environment's Python doesn't match `requires-python`
         """
         from exxec.pep723 import parse_script_metadata
 
         metadata = parse_script_metadata(script_content)
-        async with cls(dependencies=metadata.dependencies, **kwargs) as env:
+        async with cls._for_script(metadata, **kwargs) as env:
+            await env._check_script(metadata)
             return await env.execute(script_content)
 
     @classmethod
@@ -480,10 +504,12 @@ class ExecutionEnvironment(ABC):
 
         Raises:
             ScriptError: If the script metadata is invalid or malformed
+            DependencyError: If the environment's Python doesn't match `requires-python`
         """
         from exxec.pep723 import parse_script_metadata
 
         metadata = parse_script_metadata(script_content)
-        async with cls(dependencies=metadata.dependencies, **kwargs) as env:
+        async with cls._for_script(metadata, **kwargs) as env:
+            await env._check_script(metadata)
             async for chunk in env.execute_stream(script_content):
                 yield chunk
