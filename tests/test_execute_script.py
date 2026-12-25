@@ -13,7 +13,7 @@ from zipfile import ZipFile
 import pytest
 
 from exxec import LocalExecutionEnvironment
-from exxec.pep723 import DependencyError
+from exxec.pep723 import DependencyError, missing_dependencies
 
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell script")
@@ -221,3 +221,25 @@ async def test_requires_python_is_checked(isolated: bool) -> None:
         [_ async for _ in LocalExecutionEnvironment.execute_script_stream(code, isolated=isolated)]
     result = await LocalExecutionEnvironment.execute_script(script(), isolated=isolated)
     assert result.success, result.error
+
+
+def test_extras_count_as_dependencies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    info = tmp_path / "exxec_demo-1.0.dist-info"
+    info.mkdir()
+    requirements = [
+        "no-such-package-exxec; extra == 'missing'",
+        "pytest; extra == 'there'",
+        "pytest<1; extra == 'other-version'",
+        "exxec-demo[there,all]; extra == 'all'",
+        "exxec-demo[missing]; extra == 'nested'",
+        "no-such-package-exxec; extra == 'there' and python_version < '3'",
+    ]
+    lines = [f"Requires-Dist: {requirement}\n" for requirement in requirements]
+    (info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: exxec-demo\nVersion: 1.0\n" + "".join(lines)
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    fitting = ["exxec-demo", "exxec_demo[there]", "exxec-demo[all]>=1", "exxec-demo[no-extra]"]
+    missing = ["exxec-demo[missing]", "Exxec-Demo[there,Other_Version]", "exxec-demo[nested]"]
+    assert missing_dependencies([*fitting, *missing]) == missing
+    assert missing_dependencies([*fitting, *missing], any_version=True) == []
