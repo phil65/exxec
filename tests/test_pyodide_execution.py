@@ -80,6 +80,21 @@ async def test_pyodide_execute_calls_main_and_reads_result():
         assert "boom" in err_res.error
 
 
+async def test_pyodide_main_runs_once():
+    """main() isn't called again if the code did that itself; its arguments are the code's."""
+    async with PyodideExecutionEnvironment() as env:
+        for call in ("if __name__ == '__main__':\n    main()", "main()"):
+            result = await env.execute(f"def main():\n    print('ran')\n    return 1\n{call}")
+            assert (result.result, result.stdout) == (1, "ran"), result.error
+        result = await env.execute(
+            "async def main(x):\n    print('ran')\n    return x\nawait main(4)"
+        )
+        assert (result.result, result.stdout) == (4, "ran"), result.error
+        # Later code in the session has a `_result` of its own and none of our names
+        assert (await env.execute("_result = 'later'")).result == "later"
+        assert (await env.execute("[n for n in globals() if 'exxec' in n]")).result == []
+
+
 async def test_pyodide_execution_error_handling():
     """Test error handling for syntax errors."""
     code = "x = 5; y = x +"

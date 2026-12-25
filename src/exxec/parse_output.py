@@ -225,14 +225,17 @@ class Run:
         self.main_call = {}
         self.exited = False  # the body ended with sys.exit(0)
 
-    def body(self, source, filename):
+    def compiled(self, source, filename, flags=0):
         tree = ast.parse(source, filename)
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "main":
                 start = node.decorator_list[0] if node.decorator_list else node
                 decorator = ast.copy_location(ast.Name(TRACK, ast.Load()), start)
                 node.decorator_list.insert(0, decorator)
-        code = compile(tree, filename, "exec", dont_inherit=True)
+        return compile(tree, filename, "exec", flags, dont_inherit=True)
+
+    def body(self, source, filename):
+        code = self.compiled(source, filename)
         self.namespace[TRACK] = self.track
         try:
             exec(code, self.namespace)
