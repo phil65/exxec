@@ -95,12 +95,6 @@ def find_executable(language: Language) -> str:
                 error_msg = "No Node.js executable found (required for TypeScript)"
                 raise RuntimeError(error_msg)
 
-            # Check for TypeScript runners
-            ts_runners = ["ts-node", "tsx"]
-            for runner in ts_runners:
-                if shutil.which(runner):
-                    return node_exe
-
             return node_exe
 
         case _:

@@ -13,6 +13,7 @@ from exxec.exceptions import NotInitializedError
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
 from exxec.parse_output import (
+    TYPESCRIPT_COMMAND,
     get_script_path,
     hides_result_line,
     parse_command,
@@ -49,7 +50,7 @@ def _get_execution_command(language: Language, script_path: str) -> list[str]:
         case "javascript":
             return ["node", script_path]
         case "typescript":
-            return ["npx", "ts-node", script_path]
+            return [*TYPESCRIPT_COMMAND, script_path]
         case _:
             return ["python", script_path]
 
@@ -206,7 +207,7 @@ class ModalExecutionEnvironment(ExecutionEnvironment):
                             modal.Image
                             .debian_slim()
                             .apt_install("nodejs", "npm")
-                            .run_commands("npm install -g typescript ts-node")
+                            .run_commands("npm install -g typescript tsx")
                         )
                     case _:
                         self.image = modal.Image.debian_slim()

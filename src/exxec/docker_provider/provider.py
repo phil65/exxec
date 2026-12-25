@@ -7,14 +7,20 @@ import shlex
 import shutil
 import tempfile
 import time
-from typing import TYPE_CHECKING, Literal, Self
+from typing import TYPE_CHECKING, Self
 import uuid
 
 from exxec.base import ExecutionEnvironment
 from exxec.events import ProcessErrorEvent, ProcessStartedEvent
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
-from exxec.parse_output import hides_result_line, parse_output, strip_result_line, wrap_code
+from exxec.parse_output import (
+    TYPESCRIPT_COMMAND,
+    hides_result_line,
+    parse_output,
+    strip_result_line,
+    wrap_code,
+)
 
 
 if TYPE_CHECKING:
@@ -245,12 +251,9 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
         if not self.host_workdir:
             error_msg = "Host working directory not initialized"
             raise RuntimeError(error_msg)
-        lang: Literal["python", "javascript", "typescript"] = (
-            "javascript" if self.language == "typescript" else self.language
-        )
         ext = {"python": "py", "javascript": "js", "typescript": "ts"}.get(self.language, "py")
         name = f"script-{uuid.uuid4().hex}.{ext}"
-        Path(self.host_workdir, name).write_text(wrap_code(code, lang), encoding="utf-8")
+        Path(self.host_workdir, name).write_text(wrap_code(code, self.language), encoding="utf-8")
         return name
 
     def _remove_script(self, name: str) -> None:
@@ -417,7 +420,7 @@ def get_execution_argv(language: Language, script: str) -> list[str]:
         case "javascript":
             return ["node", script]
         case "typescript":
-            return ["npx", "ts-node", script]
+            return [*TYPESCRIPT_COMMAND, script]
         case _:
             return ["python", script]
 

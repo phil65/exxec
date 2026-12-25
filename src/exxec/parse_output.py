@@ -299,8 +299,16 @@ try {{
 """
 
 
+TYPESCRIPT_COMMAND = ("npx", "--yes", "tsx")
+"""Runs a TypeScript file without checking its types.
+
+A type check (ts-node) would fail for the wrapper, which looks for names that the code may
+not have. ts-node also crashes with TypeScript 7, which `npm i ts-node` brings along.
+"""
+
+
 def wrap_typescript_code(code: str) -> str:
-    """Wrap TypeScript code for execution."""
+    """Wrap TypeScript code for execution (see `TYPESCRIPT_COMMAND`)."""
     return f"""
 // User code
 {code}
@@ -316,9 +324,9 @@ async function executeMain(): Promise<{{
     try {{
         let result: any;
         if (typeof main === 'function') {{
-            result = await main();
+                result = await main();
         }} else if (typeof _result !== 'undefined') {{
-            result = (global as any)._result;
+                result = _result;
         }}
         return {{ result: result, success: true }};
     }} catch (error: any) {{

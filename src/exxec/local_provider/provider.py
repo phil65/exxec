@@ -18,7 +18,13 @@ from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, 
 from exxec.local_provider.utils import StreamCapture, find_executable
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
-from exxec.parse_output import hides_result_line, parse_output, strip_result_line, wrap_code
+from exxec.parse_output import (
+    TYPESCRIPT_COMMAND,
+    hides_result_line,
+    parse_output,
+    strip_result_line,
+    wrap_code,
+)
 
 
 if TYPE_CHECKING:
@@ -401,11 +407,7 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
             case "javascript":
                 return [self.executable]
             case "typescript":
-                if shutil.which("ts-node"):
-                    return ["ts-node"]
-                if shutil.which("tsx"):
-                    return ["tsx"]
-                return ["npx", "ts-node"]
+                return ["tsx"] if shutil.which("tsx") else [*TYPESCRIPT_COMMAND]
             case _:
                 return [self.executable]
 

@@ -12,6 +12,7 @@ from exxec.exceptions import NotInitializedError
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
 from exxec.parse_output import (
+    TYPESCRIPT_COMMAND,
     get_script_path,
     hides_result_line,
     parse_output,
@@ -436,7 +437,8 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
             case "javascript":
                 return ("node", [script_path])
             case "typescript":
-                return ("npx", ["ts-node", script_path])
+                program, *args = TYPESCRIPT_COMMAND
+                return (program, [*args, script_path])
             case _:
                 return ("python3", [script_path])
 
