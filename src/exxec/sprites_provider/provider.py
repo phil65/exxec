@@ -82,7 +82,7 @@ class SpritesExecutionEnvironment(ExecutionEnvironment):
             lifespan_handler: Async context manager for tool server (optional)
             dependencies: List of packages to install via pip / npm
             name: Sprite name (auto-generated if None)
-            timeout: Default command timeout in seconds
+            timeout: HTTP request timeout in seconds for the Sprites API client
             default_command_timeout: Default timeout for command execution in seconds.
                 If None, commands run without timeout unless explicitly specified.
             keep_alive: Keep sprite running after exiting context manager

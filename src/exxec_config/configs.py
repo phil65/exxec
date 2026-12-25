@@ -992,10 +992,10 @@ class SpritesExecutionEnvironmentConfig(BaseExecutionEnvironmentConfig):
     timeout: float = Field(
         default=300.0,
         gt=0.0,
-        title="Default Timeout",
+        title="HTTP Request Timeout",
         examples=[300.0, 600.0],
     )
-    """Default command timeout in seconds."""
+    """HTTP request timeout in seconds for the Sprites API client."""
 
     keep_alive: bool = Field(default=False, title="Keep Alive")
     """Keep sprite running after exiting context manager."""
