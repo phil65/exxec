@@ -295,3 +295,18 @@ async def test_result_does_not_wait_for_threads_the_code_left_behind() -> None:
     assert result.success, result.error
     assert not result.result.is_set()
     result.result.set()
+
+
+async def test_output_of_code_that_uses_exxec_itself_is_streamed() -> None:
+    code = (
+        "from exxec import LocalExecutionEnvironment\n"
+        "async def main():\n"
+        "    async with LocalExecutionEnvironment() as env:\n"
+        "        events = [event async for event in env.stream_code(\"print('streamed')\")]\n"
+        "        await env.execute(\"print('executed')\")\n"
+        "    print(''.join([getattr(event, 'data', '') for event in events]), end='')\n"
+    )
+    async with LocalExecutionEnvironment() as env:
+        events = [event async for event in env.stream_code(code)]
+    output = "".join(e.data for e in events if isinstance(e, OutputEvent))
+    assert output == "streamed\nexecuted\nstreamed\n"

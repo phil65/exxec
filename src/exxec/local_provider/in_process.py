@@ -216,6 +216,7 @@ def capture_output(queue: asyncio.Queue[str | None]) -> Generator[None]:
         queue: Gets the output as raw chunks
     """
     capture = OutputCapture()
+    outer = _capture.get()  # the run this block is part of, if its code uses exxec itself
     routers: list[_OutputRouter] = []
     names: tuple[Literal["stdout", "stderr"], ...] = ("stdout", "stderr")
     with _install_lock:
@@ -224,7 +225,8 @@ def capture_output(queue: asyncio.Queue[str | None]) -> Generator[None]:
             if not isinstance(router, _OutputRouter):
                 router = _OutputRouter(name, router)
                 setattr(sys, name, router)
-            capture.streams[name] = StreamCapture(router.original, queue)
+            target = router.original if outer is None else outer.streams.get(name, router.original)
+            capture.streams[name] = StreamCapture(target, queue)
             router.captures.append(capture)
             routers.append(router)
     token = _capture.set(capture)
@@ -242,8 +244,11 @@ def capture_output(queue: asyncio.Queue[str | None]) -> Generator[None]:
 
 @contextlib.contextmanager
 def not_captured() -> Generator[None]:
-    """Keep the output of code started in this block out of a stream running meanwhile."""
-    token = _capture.set(_NOT_CAPTURED)
+    """Keep the output of code started in this block out of a stream running meanwhile.
+
+    Unless that stream's code started it.
+    """
+    token = _capture.set(_capture.get() or _NOT_CAPTURED)
     try:
         yield
     finally:
