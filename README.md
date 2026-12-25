@@ -154,7 +154,9 @@ leave the group itself (`setsid <cmd>`; `nohup` is not enough).
 ### Filesystem
 
 `env.get_fs()` returns an async fsspec filesystem for the environment (local, Docker, SSH,
-and most sandboxes); `set_file_content()` and `get_file_content()` are shortcuts.
+and most sandboxes); `set_file_content()` and `get_file_content()` are shortcuts. Use absolute
+paths with the filesystem. The shortcuts of the local, Docker and SSH environments also take
+paths relative to the environment's working directory, like a command would.
 
 ### Configuration models
 

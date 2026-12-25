@@ -151,3 +151,44 @@ async def test_fs_does_not_follow_symlinks_out_of_the_shared_dir(tmp_path: Path)
     assert secret.read_text() == "HOST-ONLY"
     assert not (tmp_path / "new.txt").exists()
     assert sorted(fs.ls("", detail=False)) == ["dirlink", "inner", "leak", "sub"]
+
+
+async def test_commands_and_code_run_in_the_configured_directory(fake_container, monkeypatch):
+    from exxec.docker_provider.process_handle import DockerProcessHandle
+
+    starts: list[tuple[list[str], str]] = []
+
+    async def start(_api: Any, _container: str, argv: list[str], *, cwd: str, **_: Any) -> Any:
+        starts.append((argv, cwd))
+        raise RuntimeError("not started")
+
+    monkeypatch.setattr(DockerProcessHandle, "start", start)
+    wrapped = SimpleNamespace(client=SimpleNamespace(api=None), id="x")
+    monkeypatch.setattr(fake_container, "get_wrapped_container", lambda _: wrapped, raising=False)
+
+    for cwd, directory in ((None, "/workspace"), ("/srv/app", "/srv/app"), ("a/", "/workspace/a")):
+        starts.clear()
+        async with DockerExecutionEnvironment(cwd=cwd) as env:
+            assert fake_container.instances[-1].execs == ([["mkdir", "-p", directory]] * bool(cwd))
+            await env.execute_command("pwd")
+            await env.execute("print(1)")
+            _ = [event async for event in env.stream_code("print(1)")]
+            for sub in ("sub", "/etc"):
+                with pytest.raises(RuntimeError, match="not started"):
+                    await env.spawn("pwd", cwd=sub)
+            assert list(Path(env.host_workdir or "").iterdir()) == []  # scripts are removed
+        assert [start[1] for start in starts] == [directory] * 3 + [f"{directory}/sub", "/etc"]
+        assert starts[1][0][1].startswith("/workspace/script-")
+        assert " /workspace/script-" in starts[2][0][-1]
+
+
+async def test_relative_file_paths_refer_to_the_configured_directory(fake_container):
+    async with DockerExecutionEnvironment(cwd="/workspace/app") as env:
+        workdir = Path(env.host_workdir or "")
+        (workdir / "app").mkdir()  # what `mkdir -p` in the container does
+        await env.set_file_content("data.txt", "x")
+        assert (workdir / "app" / "data.txt").read_text() == "x"
+        assert await env.get_file_content("data.txt") == b"x"
+    async with DockerExecutionEnvironment(cwd="/srv/app") as env:
+        with pytest.raises(ValueError, match="only /workspace is shared"):
+            await env.set_file_content("data.txt", "x")

@@ -2,6 +2,7 @@
 
 import contextlib
 from contextlib import AsyncExitStack
+import posixpath
 import shlex
 import time
 from typing import TYPE_CHECKING, Any, Protocol, Self
@@ -284,6 +285,12 @@ class SshExecutionEnvironment(ExecutionEnvironment):
             msg = "Filesystem not available. Use 'async with' context manager first."
             raise RuntimeError(msg)
         return self._fs
+
+    def _resolve_path(self, path: str) -> str:
+        if path.startswith("~"):
+            return path
+        # SFTP starts in the home directory, which a relative `cwd` refers to as well
+        return posixpath.join(self._remote_work_dir or "", path)
 
     async def spawn(
         self,

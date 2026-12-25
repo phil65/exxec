@@ -146,3 +146,14 @@ async def test_sftp_filesystem_copy_and_batch_read(env: SshExecutionEnvironment,
     assert (tmp_path / "copy.txt").read_text() == "A"
     contents = await fs._cat([str(a), str(b)])
     assert contents == {str(a): b"A", str(b): b"B"}
+
+
+async def test_relative_file_paths_refer_to_the_working_directory(
+    env: SshExecutionEnvironment, tmp_path: Path
+):
+    await env.set_file_content("data.txt", "x")
+    assert (tmp_path / "work dir" / "data.txt").read_text() == "x"
+    assert (await env.execute_command("cat data.txt")).stdout == "x"
+    assert await env.get_file_content("data.txt") == b"x"
+    await env.set_file_content(str(tmp_path / "absolute.txt"), "y")
+    assert (tmp_path / "absolute.txt").read_text() == "y"
