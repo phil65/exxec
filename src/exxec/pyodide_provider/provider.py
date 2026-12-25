@@ -1,5 +1,6 @@
 """Pyodide execution environment using Deno subprocess with JSON-RPC protocol."""
 
+import ast
 import asyncio
 import contextlib
 import shutil
@@ -27,6 +28,51 @@ if TYPE_CHECKING:
 
 
 logger = get_logger(__name__)
+
+_PYODIDE_MAIN_EPILOGUE = """
+async def _exxec_invoke():
+    import inspect as _exxec_inspect
+    _fn = globals().get("main")
+    if callable(_fn):
+        _res = _fn()
+        return await _res if _exxec_inspect.isawaitable(_res) else _res
+    return globals().get("_result")
+await _exxec_invoke()
+"""
+
+
+def _assigns_name_at_module_level(nodes: list[ast.stmt], target: str) -> bool:
+    """Whether module-level statements (skipping nested defs/classes) store to `target`."""
+    stack: list[ast.AST] = list(nodes)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(node, ast.Name) and node.id == target and isinstance(node.ctx, ast.Store):
+            return True
+        stack.extend(ast.iter_child_nodes(node))
+    return False
+
+
+def _prepare_pyodide_code(code: str) -> str:
+    """Append an invocation epilogue when `code` defines `main()` or assigns `_result`.
+
+    Snippets that do neither are returned unchanged so Pyodide's last-expression result,
+    session persistence, and `autoInstallImports` work unaltered.
+    """
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code
+    defines_main = any(
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "main"
+        for node in tree.body
+    )
+    if defines_main:
+        return f"{code}\n{_PYODIDE_MAIN_EPILOGUE}"
+    if _assigns_name_at_module_level(tree.body, "_result"):
+        return f'{code}\nglobals().get("_result")\n'
+    return code
 
 
 class PyodideExecutionEnvironment(ExecutionEnvironment):
@@ -310,7 +356,8 @@ class PyodideExecutionEnvironment(ExecutionEnvironment):
                 await self._ensure_server()
                 try:
                     async with asyncio.timeout(self.timeout):
-                        result = await self._request("execute", {"code": code})
+                        prepared = _prepare_pyodide_code(code)
+                        result = await self._request("execute", {"code": prepared})
                 except TimeoutError, asyncio.CancelledError:
                     self._interrupt()
                     raise
@@ -340,7 +387,7 @@ class PyodideExecutionEnvironment(ExecutionEnvironment):
         process_id = f"pyodide_{self._request_id + 1}"
 
         try:
-            events = self._stream_request("stream", {"code": code})
+            events = self._stream_request("stream", {"code": _prepare_pyodide_code(code)})
             async with contextlib.aclosing(events):
                 async for event in events:
                     event_type = event.get("type")
