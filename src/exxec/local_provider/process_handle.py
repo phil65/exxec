@@ -15,6 +15,7 @@ import asyncio
 import contextlib
 import errno
 import os
+from pathlib import Path
 import struct
 import sys
 from typing import TYPE_CHECKING
@@ -38,12 +39,22 @@ READ_CHUNK_SIZE = 65536
 LEFTOVER_POLL_INTERVAL = 0.02
 EOT = b"\x04"
 
-_CTTY_HELPER = (
-    "import fcntl, os, sys, termios; "
-    "fcntl.ioctl(0, termios.TIOCSCTTY, 0); "
-    "os.execvp(sys.argv[1], sys.argv[1:])"
-)
-"""Run in the child (already a session leader): make stdin's tty the controlling terminal."""
+_CTTY_HELPER = """\
+import fcntl, os, signal, sys, termios
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+try:
+    os.execvp(sys.argv[1], sys.argv[1:])
+except OSError as error:
+    print(f"{sys.argv[1]}: {error.strerror}", file=sys.stderr)
+    sys.exit(127 if isinstance(error, FileNotFoundError) else 126)
+"""
+"""Run in the child (already a session leader): make stdin's tty the controlling terminal.
+
+Python ignores SIGPIPE and SIGXFSZ at startup and an ignored signal stays ignored after
+`exec`, so both get their default action back for the target program.
+"""
 
 
 class LocalPipeProcessHandle(ProcessHandle):
@@ -170,6 +181,9 @@ class LocalPtyProcessHandle(ProcessHandle):
         os.set_blocking(self._fd, False)
         self._fd_closed = False
         self._pending: set[asyncio.Future[None]] = set()
+        # The event loop keeps one writer callback per fd: a second waiting write would
+        # replace the first one's. Also keeps the data of two writes from mixing.
+        self._write_lock = asyncio.Lock()
 
     @classmethod
     async def start(
@@ -193,10 +207,13 @@ class LocalPtyProcessHandle(ProcessHandle):
 
         Raises:
             ProcessHandleError: On platforms without PTY support
+            FileNotFoundError: If the program doesn't exist
+            PermissionError: If the program can't be executed
         """
         if sys.platform == "win32":
             msg = "PTY processes are not supported on Windows"
             raise ProcessHandleError(msg)
+        _check_program(argv[0], cwd, env)
         master_fd, slave_fd = os.openpty()
         try:
             _set_window_size(master_fd, size)
@@ -264,20 +281,21 @@ class LocalPtyProcessHandle(ProcessHandle):
             yield chunk
 
     async def write(self, data: bytes) -> None:
-        if self._fd_closed:
-            msg = "Terminal is closed"
-            raise ProcessHandleError(msg)
-        view = memoryview(data)
-        while view:
-            try:
-                written = os.write(self._fd, view)
-            except BlockingIOError:
-                await self._wait_fd(writable=True)
-                if self._fd_closed:
-                    msg = "Terminal is closed"
-                    raise ProcessHandleError(msg) from None
-                continue
-            view = view[written:]
+        async with self._write_lock:
+            if self._fd_closed:
+                msg = "Terminal is closed"
+                raise ProcessHandleError(msg)
+            view = memoryview(data)
+            while view:
+                try:
+                    written = os.write(self._fd, view)
+                except BlockingIOError:
+                    await self._wait_fd(writable=True)
+                    if self._fd_closed:
+                        msg = "Terminal is closed"
+                        raise ProcessHandleError(msg) from None
+                    continue
+                view = view[written:]
 
     async def close_stdin(self) -> None:
         # A terminal has no separate input stream; EOT makes the line
@@ -318,6 +336,26 @@ class LocalPtyProcessHandle(ProcessHandle):
             if not future.done():
                 future.set_result(None)
         os.close(self._fd)
+
+
+def _check_program(program: str, cwd: str | None, env: dict[str, str]) -> None:
+    """Raise what starting the program without a terminal would raise.
+
+    With a terminal a helper starts it, too late to raise. The search is that of `execvp`
+    in the child: its `PATH`, relative to its working directory.
+    """
+    if os.path.dirname(program):  # noqa: PTH120
+        directories = [""]
+    else:
+        directories = env.get("PATH", os.defpath).split(os.pathsep)
+    code = errno.ENOENT
+    for directory in directories:
+        path = Path(cwd or "", directory, program)
+        if path.is_file():
+            if os.access(path, os.X_OK):
+                return
+            code = errno.EACCES
+    raise OSError(code, os.strerror(code), program)
 
 
 async def _kill_tree_windows(process: asyncio.subprocess.Process) -> None:

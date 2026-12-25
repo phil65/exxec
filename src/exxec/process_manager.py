@@ -13,7 +13,6 @@ Two implementations are provided:
 from abc import ABC, abstractmethod
 import asyncio
 import codecs
-import contextlib
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 import uuid
@@ -28,6 +27,7 @@ from exxec.log import get_logger
 
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Iterable
     from pathlib import Path
 
     from exxec.base import ExecutionEnvironment
@@ -41,6 +41,17 @@ DEFAULT_OUTPUT_LIMIT = 1048576
 
 KILLED_EXIT_CODE = 130
 """Exit code reported for processes terminated via `kill_process`."""
+
+
+async def run_all(cleanups: Iterable[Awaitable[object]]) -> None:
+    """Run cleanups at the same time, so that their grace periods don't add up.
+
+    A failing one doesn't keep the others from finishing; the first error is raised then.
+    """
+    results = await asyncio.gather(*cleanups, return_exceptions=True)
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
 
 
 @dataclass
@@ -88,8 +99,9 @@ class BaseProcessManager(ProcessManagerProtocol, ABC):
         """Wait for process to complete and return its exit code."""
         terminal = self._get(process_id)
         if terminal.task is not None:
-            with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.shield(terminal.task)
+            # Doesn't raise if the task was cancelled (`kill_process`), but does if this
+            # call is: a cancelled or timed out wait must not look like an exit.
+            await asyncio.wait({terminal.task})
         exit_code = terminal.get_exit_code()
         return exit_code if exit_code is not None else 1
 
@@ -100,8 +112,7 @@ class BaseProcessManager(ProcessManagerProtocol, ABC):
             await self._terminate(terminal)
             if terminal.task is not None and not terminal.task.done():
                 terminal.task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await terminal.task
+                await asyncio.wait({terminal.task})
             terminal.set_exit_code(KILLED_EXIT_CODE)
         logger.info("Killed process %s", process_id)
 
@@ -133,8 +144,7 @@ class BaseProcessManager(ProcessManagerProtocol, ABC):
 
     async def cleanup(self) -> None:
         """Kill all running processes and clear tracking state."""
-        for process_id in list(self._terminals):
-            await self.release_process(process_id)
+        await run_all([self.release_process(process_id) for process_id in self._terminals])
 
 
 class SpawnProcessManager(BaseProcessManager):
@@ -197,6 +207,7 @@ class SpawnProcessManager(BaseProcessManager):
             terminal.add_output(decoder.decode(b"", final=True))
             terminal.set_exit_code(await handle.wait())
         except asyncio.CancelledError:
+            terminal.set_exit_code(KILLED_EXIT_CODE)
             raise
         except Exception as e:
             terminal.add_output(f"Process error: {e}\n")
@@ -286,6 +297,7 @@ class StreamingProcessManager(BaseProcessManager):
             if terminal.get_exit_code() is None:
                 terminal.set_exit_code(0)
         except asyncio.CancelledError:
+            terminal.set_exit_code(KILLED_EXIT_CODE)
             raise
         except Exception as e:
             terminal.add_output(f"Process error: {e}\n")
@@ -297,8 +309,7 @@ class StreamingProcessManager(BaseProcessManager):
         # which is the only cancellation mechanism stream_command offers.
         if terminal.task is not None and not terminal.task.done():
             terminal.task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await terminal.task
+            await asyncio.wait({terminal.task})
 
 
 EnvironmentTerminalManager = StreamingProcessManager

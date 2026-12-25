@@ -221,23 +221,25 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
                     logger.warning("Installing %s failed: %s", self.dependencies, e)
         return self
 
-    async def __aexit__(
+    async def _close_sandbox(
         self,
         exc_type: type[BaseException] | None,
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
-        try:
-            # All at once: the grace periods run in parallel, not one after another.
-            processes, self._processes = list(self._processes), set()
-            await asyncio.gather(*(_kill_process_group(p, grace=5.0) for p in processes))
-            # Including the groups of commands that already finished: their background
-            # children would otherwise outlive the environment.
-            await _kill_process_groups(self._process_groups, grace=5.0)
-            self._process_groups.clear()
-        finally:
-            # Cleanup server via base class
-            await super().__aexit__(exc_type, exc_val, exc_tb)
+        """End everything that was started here and is still running.
+
+        The process manager and the PTY sessions have ended theirs before: a terminal
+        must be hung up, since an interactive shell ignores TERM and passes only a hangup
+        on to its background jobs (which are in process groups of their own).
+        """
+        # All at once: the grace periods run in parallel, not one after another.
+        processes, self._processes = list(self._processes), set()
+        await asyncio.gather(*(_kill_process_group(p, grace=5.0) for p in processes))
+        # Including the groups of commands that already finished: their background
+        # children would otherwise outlive the environment.
+        await _kill_process_groups(self._process_groups, grace=5.0)
+        self._process_groups.clear()
 
     def _track_group(self, pid: int) -> None:
         """Remember the process group a new session leader `pid` heads.

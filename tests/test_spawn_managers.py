@@ -1,6 +1,9 @@
 """Tests for the spawn-based process and PTY managers and the output broadcaster."""
 
 import asyncio
+import os
+from pathlib import Path
+import re
 import sys
 from typing import TYPE_CHECKING
 
@@ -15,6 +18,8 @@ from exxec.spawn_pty_manager import SpawnPtyManager
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+
+    from exxec.pty_manager import PtyManagerProtocol
 
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX PTYs")
@@ -203,3 +208,98 @@ async def test_pty_manager_unavailable_without_pty_support() -> None:
     async with NoPty() as env:
         with pytest.raises(NotImplementedError):
             env.get_pty_manager()
+
+
+@posix_only
+async def test_pty_manager_read_goes_on_after_a_timeout() -> None:
+    async with LocalExecutionEnvironment() as env:
+        manager = env.get_pty_manager()
+        info = await manager.create(command="cat")
+        for _ in range(3):
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(manager.read(info.id), 0.02)
+        await manager.write(info.id, b"hello\n")
+        output = b""
+        while output.count(b"hello") < 2:  # the terminal's echo and cat's output  # noqa: PLR2004
+            output += await asyncio.wait_for(manager.read(info.id, 4), 5)
+        # A waiting read ends with the session
+        reader = asyncio.create_task(_read_rest(manager, info.id))
+        await asyncio.sleep(0)
+        await manager.kill(info.id)
+        await asyncio.wait_for(reader, 5)
+
+
+@posix_only
+async def test_leaving_the_environment_hangs_up_terminals() -> None:
+    """The shell passes the hangup on to its jobs, which are in groups of their own."""
+    loop = asyncio.get_running_loop()
+    async with LocalExecutionEnvironment() as env:
+        manager = env.get_pty_manager()
+        assert isinstance(manager, SpawnPtyManager)
+        # Without history expansion: bash 3.2 (macOS) finds `!-` in `$!-`
+        info = await manager.create(command="bash", args=["--norc", "+H", "-i"])
+        assert await _wait_for_output(manager, info.id, rb"[$#] ")
+        await manager.write(info.id, b"sleep 300 & echo job-$!-\n")
+        job = await _wait_for_output(manager, info.id, rb"job-(\d+)-")
+        assert job is not None, manager._sessions[info.id].broadcaster.backlog
+        started = loop.time()
+    assert loop.time() - started < 4  # noqa: PLR2004  # no grace period (5 s)
+    for _ in range(100):
+        if not _alive(int(job[1])):
+            break
+        await asyncio.sleep(0.05)
+    assert not _alive(int(job[1]))
+
+
+async def _wait_for_output(
+    manager: SpawnPtyManager, pty_id: str, pattern: bytes
+) -> re.Match[bytes] | None:
+    for _ in range(200):
+        if match := re.search(pattern, manager._sessions[pty_id].broadcaster.backlog):
+            return match
+        await asyncio.sleep(0.05)
+    return None
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return not Path(f"/proc/{pid}/stat").exists() or " Z " not in Path(
+        f"/proc/{pid}/stat"
+    ).read_text(encoding="utf-8")
+
+
+@posix_only
+async def test_cleanup_ends_processes_at_the_same_time(monkeypatch) -> None:
+    """The grace periods of processes that ignore TERM don't add up."""
+    waiting = 0
+    most = 0
+
+    async def release(process_id: str) -> None:
+        nonlocal waiting, most
+        waiting += 1
+        most = max(most, waiting)
+        await asyncio.sleep(0)
+        waiting -= 1
+        if process_id == ids[0]:
+            raise RuntimeError("first")
+        done.append(process_id)
+
+    async with LocalExecutionEnvironment() as env:
+        manager = env.process_manager
+        assert isinstance(manager, SpawnProcessManager)
+        ids = [await manager.start_process("sleep 30") for _ in range(3)]
+        done: list[str] = []
+        with monkeypatch.context() as patch:
+            patch.setattr(manager, "release_process", release)
+            with pytest.raises(RuntimeError, match="first"):
+                await manager.cleanup()
+    assert most == 3  # noqa: PLR2004
+    assert done == ids[1:]
+
+
+async def _read_rest(manager: PtyManagerProtocol, pty_id: str) -> None:
+    while await manager.read(pty_id):
+        pass
