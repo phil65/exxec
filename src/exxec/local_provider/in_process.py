@@ -16,7 +16,7 @@ from exxec.parse_output import PYTHON_RUNNER
 
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Coroutine, Generator
     from typing import TextIO
 
 
@@ -129,7 +129,7 @@ class CodeRun:
         if self._stopped:
             return None
         if inspect.iscoroutinefunction(main):
-            return asyncio.run(self._await_main(main))
+            return _run_main(self._await_main(main))
         return main()
 
     async def _await_main(self, main: Any) -> Any:
@@ -138,6 +138,28 @@ class CodeRun:
         # `_stop()` sets its flag before it looks for the task: one of the two sees the other
         self._main_task = asyncio.get_running_loop(), task
         return None if self._stopped else await main()
+
+
+def _run_main(coroutine: Coroutine[Any, Any, Any]) -> Any:
+    """Run `main()` in an event loop of its own.
+
+    Unlike `asyncio.run()` this doesn't wait for what the code left behind: threads of
+    `asyncio.to_thread()` go on, tasks get `CANCEL_GRACE` to clean up.
+    """
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        return loop.run_until_complete(coroutine)
+    finally:
+        try:
+            if tasks := asyncio.all_tasks(loop):
+                for task in tasks:
+                    task.cancel()
+                loop.run_until_complete(asyncio.wait(tasks, timeout=CANCEL_GRACE))
+            loop.run_until_complete(loop.shutdown_asyncgens())
+        finally:
+            asyncio.set_event_loop(None)
+            loop.close()
 
 
 @dataclass(eq=False)

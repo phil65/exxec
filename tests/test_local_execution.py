@@ -279,3 +279,19 @@ async def test_async_main_ends_with_its_time_limit(
         else:
             assert await _run(env, code, how) == "Execution timed out after 0.3 seconds"
     assert os.environ["EXXEC_TEST_ENDED"] == "x"
+
+
+async def test_result_does_not_wait_for_threads_the_code_left_behind() -> None:
+    code = (
+        "import asyncio, threading\n"
+        "release = threading.Event()\n"
+        "async def main():\n"
+        "    slow = asyncio.create_task(asyncio.to_thread(release.wait, 20))\n"
+        "    await asyncio.sleep(0)\n"
+        "    return release\n"
+    )
+    async with LocalExecutionEnvironment(default_command_timeout=10) as env:
+        result = await env.execute(code)
+    assert result.success, result.error
+    assert not result.result.is_set()
+    result.result.set()
