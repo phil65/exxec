@@ -159,6 +159,67 @@ async def test_pipe_stdin_cwd_env_and_exit(tmp_path: Path) -> None:
     assert lines[0].endswith(" c")
 
 
+async def test_pipe_stderr_goes_to_output_not_host_stdout() -> None:
+    """Pipe processes merge stderr into stdout inside the sandbox instead of StreamType.STDOUT."""
+    from types import SimpleNamespace
+
+    from modal.stream_type import StreamType
+
+    calls: list[dict[str, Any]] = []
+
+    class SeparateStreamsSandbox:
+        def __init__(self) -> None:
+            self.raw_stderr_tasks: list[asyncio.Task[bytes]] = []
+
+            async def exec_(*args: str, **kwargs: Any) -> Any:
+                calls.append({"args": list(args), **kwargs})
+                proc = await asyncio.create_subprocess_exec(
+                    *args,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    stdin=asyncio.subprocess.PIPE,
+                )
+                assert proc.stdout is not None
+                assert proc.stderr is not None
+                self.raw_stderr_tasks.append(asyncio.create_task(proc.stderr.read()))
+
+                async def iter_stdout() -> AsyncIterator[bytes]:
+                    assert proc.stdout is not None
+                    while chunk := await proc.stdout.read(4096):
+                        yield chunk
+
+                async def read_stdout() -> bytes:
+                    return b"".join([chunk async for chunk in iter_stdout()])
+
+                async def poll_proc() -> int | None:
+                    return proc.returncode
+
+                out = type(
+                    "_Out",
+                    (),
+                    {
+                        "__aiter__": lambda _self: iter_stdout(),
+                        "read": _Method(read_stdout),
+                    },
+                )()
+                return SimpleNamespace(stdout=out, wait=_Method(proc.wait), poll=_Method(poll_proc))
+
+            self.exec = _Method(exec_)
+
+    sandbox = SeparateStreamsSandbox()
+    script = "import sys; print('out', flush=True); print('err', file=sys.stderr, flush=True)"
+    handle = await ModalProcessHandle.start(
+        cast("Sandbox", sandbox), [PY, "-c", script], cwd=None, env=None, size=None
+    )
+    async with handle:
+        output = (await read_all(handle)).decode()
+        assert await handle.wait() == 0
+    raw_stderr = await sandbox.raw_stderr_tasks[0]
+    assert calls[0]["stderr"] != StreamType.STDOUT
+    assert raw_stderr == b""
+    assert output.splitlines() == ["out", "err"]
+
+
 async def test_signals_via_pid_file() -> None:
     async with LocalExecutionEnvironment() as env:
         sandbox = LocalModalSandbox(env)
