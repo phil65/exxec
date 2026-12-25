@@ -219,11 +219,10 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
             ):
                 # The dependency list is the environment's own configuration, so this runs
                 # outside a sandbox.
-                pip_install = [self.executable, "-m", "pip", "install"]
                 if self._own_packages:
-                    await self._install_own_packages(pip_install)
+                    await self._install_own_packages()
                 # Into the interpreter that runs the code
-                elif error := await self._run_installer([*pip_install, *self.dependencies]):
+                elif error := await self._install_dependencies():
                     # Don't fail: the code might still work
                     logger.warning("Installing %s failed: %s", self.dependencies, error)
             elif self.dependencies and self.language != "python":
@@ -234,11 +233,22 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
                 )
         return self
 
+    async def _install_dependencies(self) -> str | None:
+        try:
+            pip = self._pip_command()
+        except RuntimeError as e:
+            return str(e)
+        return await self._run_installer([*pip, "install", *self.dependencies])
+
     async def _run_installer(self, argv: list[str]) -> str | None:
         """Run a package installer; returns why it failed, None if it didn't."""
         try:
             process = await create_process(
-                *argv, stdout="pipe", stderr="pipe", start_new_session=NEW_SESSION
+                *argv,
+                stdout="pipe",
+                stderr="pipe",
+                env=self._pip_env(),
+                start_new_session=NEW_SESSION,
             )
             self._track_group(process.pid)
             try:
@@ -255,7 +265,7 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
             return _decode(stderr).strip() or f"exit code {process.returncode}"
         return None
 
-    async def _install_own_packages(self, pip_install: list[str]) -> None:
+    async def _install_own_packages(self) -> None:
         """Install the dependencies where only the processes of this environment find them.
 
         Raises:
@@ -268,7 +278,12 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
             prefix="exxec-packages-", ignore_cleanup_errors=True
         )
         options = ["--target", self._packages_dir.name, *self.dependencies]
-        error = await self._run_installer([*pip_install, "--no-compile", *options])
+        error = await self._run_installer([
+            *self._pip_command(),
+            "install",
+            "--no-compile",
+            *options,
+        ])
         # Virtual environments made by uv have no pip
         if error and "No module named pip" in error and (uv := shutil.which("uv")):
             uv_install = [uv, "pip", "install", "--python", self.executable]
@@ -320,6 +335,15 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
             self._process_groups.clear()
         finally:
             await self._remove_packages()
+
+    def _pip_command(self) -> list[str]:
+        """Program and arguments that start pip for the interpreter running the code."""
+        assert self.executable
+        return [self.executable, "-m", "pip"]
+
+    def _pip_env(self) -> dict[str, str] | None:
+        """Environment variables for pip, None for the ones of this process."""
+        return None
 
     def _track_group(self, pid: int) -> None:
         """Remember the process group a new session leader `pid` heads.

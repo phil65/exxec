@@ -5,25 +5,35 @@ import errno
 import os
 from pathlib import Path
 import shlex
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from exxec.command_line import build_command_line, check_env_names
 from exxec.local_provider import LocalExecutionEnvironment
+from exxec.pep723 import ScriptError, parse_script_metadata
 from exxec_config import SandboxConfig
 
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from contextlib import AbstractAsyncContextManager
 
     from upathtools.filesystems.sandbox_filesystems import SRTFS
 
-    from exxec.models import Language, ServerInfo
+    from exxec.models import ExecutionResult, Language, ServerInfo
     from exxec.process_handle import ProcessHandle
     from exxec.pty_manager import PtySize
 
 
 _ENV_PREFIX = "_EXXEC_ENV_"
 """Names under which `spawn()` hands a caller's variables through srt."""
+
+_PIP_CODE = """\
+import sys
+sys.path[:] = [path for path in sys.path if path]
+import runpy
+runpy.run_module("pip", run_name="__main__", alter_sys=True)
+"""
+"""`python -m pip` without the working directory on the import path."""
 
 
 class SRTExecutionEnvironment(LocalExecutionEnvironment):
@@ -46,7 +56,8 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
     outside the sandbox (with the host's network and file access): the list comes from
     the environment's own configuration, not from the sandboxed code. Code run in the
     sandbox can't install packages itself unless the sandbox config allows the index's
-    domains and the target directory.
+    domains and the target directory. For the same reason `execute_script()` doesn't
+    install what a script declares, unless the caller passes the list.
     """
 
     def __init__(
@@ -90,6 +101,55 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         self.sandbox_config = sandbox_config or SandboxConfig()
         self._settings_file = self._create_settings_file()
         atexit.register(self._cleanup_settings_file)
+
+    @classmethod
+    async def execute_script(
+        cls, script_content: str, *, dependencies: list[str] | None = None, **kwargs: Any
+    ) -> ExecutionResult:
+        """Execute a PEP 723 script in the sandbox.
+
+        Packages are installed outside the sandbox, and installing one can run its code.
+        So the list a script declares is only used if the caller confirms it.
+
+        Args:
+            script_content: Python source code with PEP 723 metadata
+            dependencies: Packages to install for the script, in place of the declared
+                ones. Needed if the script declares any (an empty list installs nothing).
+            **kwargs: Additional keyword arguments for the execution environment
+
+        Returns:
+            ExecutionResult with script output and metadata
+
+        Raises:
+            ScriptError: If the script metadata is invalid or malformed, or if the script
+                declares dependencies and `dependencies` is not given
+        """
+        confirmed = _confirmed_dependencies(script_content, dependencies)
+        async with cls(dependencies=confirmed, **kwargs) as env:
+            return await env.execute(script_content)
+
+    @classmethod
+    async def execute_script_stream(
+        cls, script_content: str, *, dependencies: list[str] | None = None, **kwargs: Any
+    ) -> AsyncIterator[str]:
+        """Execute a PEP 723 script in the sandbox and stream its output.
+
+        Args:
+            script_content: Python source code with PEP 723 metadata
+            dependencies: Packages to install for the script (see `execute_script()`)
+            **kwargs: Additional keyword arguments for the execution environment
+
+        Yields:
+            Raw output chunks (see `execute_stream()`)
+
+        Raises:
+            ScriptError: If the script metadata is invalid or malformed, or if the script
+                declares dependencies and `dependencies` is not given
+        """
+        confirmed = _confirmed_dependencies(script_content, dependencies)
+        async with cls(dependencies=confirmed, **kwargs) as env:
+            async for chunk in env.execute_stream(script_content):
+                yield chunk
 
     async def spawn(
         self,
@@ -152,6 +212,11 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
 
         return EnvironmentSRTFS(self)
 
+    def _pip_command(self) -> list[str]:
+        """Pip runs outside the sandbox: not from a file that sandboxed code can write."""
+        assert self.executable
+        return [self.executable, "-c", _PIP_CODE]
+
     def _create_settings_file(self) -> Path:
         """Create the srt settings file, where no sandbox can write to it."""
         from upathtools.filesystems.sandbox_filesystems.srt_fs import write_srt_settings
@@ -171,3 +236,15 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
     def wrap_argv(self, argv: list[str]) -> list[str]:
         """Wrap a program invocation with srt sandbox."""
         return ["srt", "--settings", str(self._settings_file), "-c", shlex.join(argv)]
+
+
+def _confirmed_dependencies(script_content: str, dependencies: list[str] | None) -> list[str]:
+    """The packages to install for a script: never a list only the script asks for."""
+    declared = parse_script_metadata(script_content).dependencies
+    if declared and dependencies is None:
+        msg = (
+            f"The script declares dependencies ({', '.join(map(str, declared))}). They would be "
+            "installed outside the sandbox: pass the packages to install as `dependencies`"
+        )
+        raise ScriptError(msg)
+    return dependencies or []

@@ -101,7 +101,9 @@ available for tests.
 `srt` runs each command and each file operation inside the sandbox, with the same rules; relative
 paths in the rules refer to the environment's `cwd`, also for processes started in another
 directory. Its `dependencies` are installed with `pip install` when the environment is entered,
-outside the sandbox, since the list is the environment's own configuration.
+outside the sandbox, since the list is the environment's own configuration. A list that comes with
+a script is not: `SRTExecutionEnvironment.execute_script()` raises `ScriptError` for a script that
+declares dependencies, unless you pass the packages to install as `dependencies=[...]`.
 
 ## Features
 

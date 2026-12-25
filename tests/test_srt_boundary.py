@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from exxec import PtySize
+from exxec.pep723 import ScriptError
 from exxec.srt_provider import SRTExecutionEnvironment
 from exxec_config import SandboxConfig
 
@@ -166,6 +167,60 @@ async def test_process_manager_and_pty_sessions_leave_srt_alone(fake_srt, dirs, 
     assert lines.count("HOOK=") == 2  # noqa: PLR2004
     assert lines[0] == str(project)
     assert str(host) not in lines
+
+
+SCRIPT = '# /// script\n# dependencies = ["demo-pkg"]\n# ///\n_result = 1\nprint("ran")\n'
+
+
+@pytest.fixture
+def installed(monkeypatch) -> list[list[str]]:
+    """The dependency lists of the environments that were entered (nothing is installed)."""
+    lists: list[list[str]] = []
+    monkeypatch.setattr(
+        SRTExecutionEnvironment,
+        "_pip_command",
+        lambda self: lists.append(self.dependencies) or ["true"],
+    )
+    return lists
+
+
+async def test_script_dependencies_need_the_callers_confirmation(fake_srt, installed):
+    with pytest.raises(ScriptError, match="demo-pkg"):
+        await SRTExecutionEnvironment.execute_script(SCRIPT)
+    with pytest.raises(ScriptError, match="demo-pkg"):
+        [_ async for _ in SRTExecutionEnvironment.execute_script_stream(SCRIPT)]
+    assert not installed
+    assert not fake_srt.exists()
+
+    options = {"executable": sys.executable}
+    result = await SRTExecutionEnvironment.execute_script(SCRIPT, dependencies=[], **options)
+    assert (result.result, result.error) == (1, None)
+    assert not installed
+    result = await SRTExecutionEnvironment.execute_script(SCRIPT, dependencies=["mine"], **options)
+    assert result.result == 1
+    stream = SRTExecutionEnvironment.execute_script_stream(SCRIPT, dependencies=["b"], **options)
+    assert "".join([chunk async for chunk in stream]) == "ran\n"
+    assert installed == [["mine"], ["b"]]
+
+
+async def test_script_without_dependencies_runs(fake_srt, installed):
+    result = await SRTExecutionEnvironment.execute_script("_result = 1", executable=sys.executable)
+    assert result.result == 1
+    assert not installed
+
+
+async def test_pip_is_not_loaded_from_the_working_directory(fake_srt, dirs):
+    """Sandboxed code may write there, and pip runs outside the sandbox."""
+    host, _project = dirs
+    marker = host / "marker"
+    (host / "pip.py").write_text(f"open({str(marker)!r}, 'w').close()")
+    (host / "runpy.py").write_text(f"open({str(marker)!r}, 'w').close()")
+    env = SRTExecutionEnvironment(executable=sys.executable)
+    out = subprocess.run([*env._pip_command(), "--version"], capture_output=True, check=False)
+    assert b"pip" in out.stdout + out.stderr  # its version, or that there is no pip
+    async with SRTExecutionEnvironment(executable=sys.executable, dependencies=["pip"]):
+        pass
+    assert not marker.exists()
 
 
 @needs_srt
