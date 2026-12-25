@@ -32,8 +32,18 @@ def _parse_result_line(line: str) -> dict[str, Any]:
     return data
 
 
-def parse_output(output: str) -> tuple[Any, dict[str, Any] | None]:
-    """Parse result from sandbox output."""
+def parse_output(output: str, exit_code: int | None = None) -> tuple[Any, dict[str, Any] | None]:
+    """Parse result from sandbox output.
+
+    Args:
+        output: The output of wrapped code
+        exit_code: How the program ended. A failure without a result line has its reason
+            in stderr (syntax error, exception outside of `main()`), so then there is no
+            error of ours to report.
+
+    Returns:
+        The result, and `error` and `type` if the code failed or there is no result
+    """
     try:
         lines = output.strip().split("\n")
         # The wrapper prints its result line last: a marker in the user's output must not win
@@ -55,6 +65,8 @@ def parse_output(output: str) -> tuple[Any, dict[str, Any] | None]:
     except Exception as e:  # noqa: BLE001
         return None, {"error": str(e), "type": type(e).__name__}
     else:
+        if exit_code:
+            return None, None
         return None, {"error": "No execution result found", "type": "ParseError"}
 
 
@@ -225,14 +237,17 @@ class Run:
         self.main_call = {}
         self.exited = False  # the body ended with sys.exit(0)
 
-    def body(self, source, filename):
+    def compiled(self, source, filename, flags=0):
         tree = ast.parse(source, filename)
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "main":
                 start = node.decorator_list[0] if node.decorator_list else node
                 decorator = ast.copy_location(ast.Name(TRACK, ast.Load()), start)
                 node.decorator_list.insert(0, decorator)
-        code = compile(tree, filename, "exec", dont_inherit=True)
+        return compile(tree, filename, "exec", flags, dont_inherit=True)
+
+    def body(self, source, filename):
+        code = self.compiled(source, filename)
         self.namespace[TRACK] = self.track
         try:
             exec(code, self.namespace)

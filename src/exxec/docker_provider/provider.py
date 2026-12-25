@@ -312,7 +312,7 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
         finally:
             self._remove_script(script)
         duration = time.time() - start_time
-        execution_result, error_info = parse_output(output)
+        execution_result, error_info = parse_output(output, exit_code)
         output = strip_result_line(output)
         if exit_code == 0 and error_info is None:
             return ExecutionResult(
@@ -327,9 +327,7 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
             result=None,
             duration=duration,
             success=False,
-            error=error_info.get("error", "Container execution failed")
-            if error_info
-            else "Container execution failed",
+            error=(error_info or {}).get("error", output or "Container execution failed"),
             error_type=error_info.get("type", "ContainerError") if error_info else "ContainerError",
             exit_code=exit_code,
             stdout=output,

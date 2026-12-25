@@ -28,6 +28,13 @@ def test_parse_output_without_marker():
     assert error["type"] == "ParseError"
 
 
+def test_parse_output_leaves_a_failed_exit_to_the_caller():
+    """The reason is in stderr then, "No execution result found" would hide it."""
+    assert parse_output("just output\n", 1) == (None, None)
+    reported = '__RESULT__ {"success": false, "error": "boom", "type": "ValueError"}'
+    assert parse_output(reported, 1) == (None, {"error": "boom", "type": "ValueError"})
+
+
 def test_parse_output_invalid_json():
     result, error = parse_output("__RESULT__ {not json")
     assert result is None

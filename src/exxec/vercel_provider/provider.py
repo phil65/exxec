@@ -238,7 +238,7 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
             )
             stdout = (result.stdout or b"").decode(errors="replace")
             stderr = (result.stderr or b"").decode(errors="replace")
-            execution_result, error_info = parse_output(stdout)
+            execution_result, error_info = parse_output(stdout, result.returncode)
             stdout = strip_result_line(stdout)
             if result.returncode == 0 and error_info is None:
                 return ExecutionResult(
@@ -254,7 +254,7 @@ class VercelExecutionEnvironment(ExecutionEnvironment):
                 result=None,
                 duration=time.time() - start_time,
                 success=False,
-                error=(error_info or {}).get("error", "Command execution failed"),
+                error=(error_info or {}).get("error", stderr or "Command execution failed"),
                 exit_code=result.returncode,
                 error_type=(error_info or {}).get("type", "ExecutionError"),
                 stdout=stdout,

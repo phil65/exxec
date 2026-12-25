@@ -14,6 +14,7 @@ from exxec.base import ExecutionEnvironment
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
+from exxec.parse_output import PYTHON_RUNNER
 
 
 if TYPE_CHECKING:
@@ -29,15 +30,50 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
-_PYODIDE_MAIN_EPILOGUE = """
-async def _exxec_invoke():
-    import inspect as _exxec_inspect
-    _fn = globals().get("main")
-    if callable(_fn):
-        _res = _fn()
-        return await _res if _exxec_inspect.isawaitable(_res) else _res
-    return globals().get("_result")
-await _exxec_invoke()
+_PYODIDE_RUNNER = (
+    PYTHON_RUNNER
+    + """
+async def run_in_session(source, namespace, defines_main):
+    # Like run_script(), but an event loop is running already and `await` is allowed
+    run = Run(namespace)
+    code = run.compiled(source, "<exec>", ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+    namespace[TRACK] = run.track
+    try:
+        waiting = eval(code, namespace)
+        if waiting is not None:
+            await waiting
+        # Not the main() of earlier code in this session
+        return await run.result() if defines_main else namespace.get("_result")
+    except SystemExit as e:
+        if exit_status(e) != 0:
+            raise
+    finally:
+        namespace.pop(TRACK, None)
+"""
+)
+
+
+def _run_in_session(code: str, tree: ast.Module, *, defines_main: bool) -> str:
+    """Code that runs `code` in the session's namespace and ends with its result.
+
+    `main()` is called unless the code does that itself, as in the other environments.
+    """
+    imported: dict[str, None] = {}  # in order, for packages the server installs
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(dict.fromkeys(alias.name for alias in node.names))
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            imported[node.module] = None
+    # Not run: the server looks here for missing packages, not into the string below
+    imports = f"if False:\n    import {', '.join(imported)}\n" if imported else ""
+    runner = f"{_PYODIDE_RUNNER}\nrunning = run_in_session(source, namespace, {defines_main})"
+    return f"""{imports}
+def _exxec_run():
+    names = {{"__name__": "exxec_runner", "source": {code!r}, "namespace": globals()}}
+    del names["namespace"]["_exxec_run"]
+    exec({runner!r}, names)
+    return names["running"]
+await _exxec_run()
 """
 
 
@@ -55,7 +91,7 @@ def _assigns_name_at_module_level(nodes: list[ast.stmt], target: str) -> bool:
 
 
 def _prepare_pyodide_code(code: str) -> str:
-    """Append an invocation epilogue when `code` defines `main()` or assigns `_result`.
+    """Make `main()` or `_result` the result when `code` defines one of them.
 
     Snippets that do neither are returned unchanged so Pyodide's last-expression result,
     session persistence, and `autoInstallImports` work unaltered.
@@ -68,10 +104,8 @@ def _prepare_pyodide_code(code: str) -> str:
         isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "main"
         for node in tree.body
     )
-    if defines_main:
-        return f"{code}\n{_PYODIDE_MAIN_EPILOGUE}"
-    if _assigns_name_at_module_level(tree.body, "_result"):
-        return f'{code}\nglobals().get("_result")\n'
+    if defines_main or _assigns_name_at_module_level(tree.body, "_result"):
+        return _run_in_session(code, tree, defines_main=defines_main)
     return code
 
 
