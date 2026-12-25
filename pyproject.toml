@@ -78,7 +78,7 @@ microsandbox = ["microsandbox>=0.6.9"]
 modal = ["modal>=1.4.0", "websockets>=15.0.0"]  # 1.4: sandbox.filesystem
 sprites = ["sprites-py>=0.5.1"]
 ssh = ["asyncssh>=2.21", "sshfs>=2026.8.0"]
-vercel = ["vercel>=0.12.2", "anyio>=4.0"]  # 0.12.2: create_command
+vercel = ["vercel>=0.13.0", "anyio>=4.0"]  # 0.13: vercel-sandbox 1.x (output as bytes)
 vt = [
   # libghostty-vt wheels exist for macOS and manylinux only
   "pyghostty>=0.1.4; sys_platform != 'win32'",
@@ -312,9 +312,6 @@ incompatible-mutable-override = "ignore"
 
 [tool.uv]
 default-groups = ["dev", "lint", "docs"]
-# microsandbox 0.8.6 and 0.8.7 were published without a Linux x86_64 or Windows wheel:
-# the universal lock picks the newest and `uv sync --all-extras` fails there.
-constraint-dependencies = ["microsandbox!=0.8.6,!=0.8.7"]
 # Override to resolve beam-client (<14) vs daytona (>=15) websockets conflict
 override-dependencies = ["websockets>=15.0.0"]
 

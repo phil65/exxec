@@ -26,6 +26,7 @@ class SpritesPtySession:
     ws_cmd: Any = None  # WSCommand instance
     _output_buffer: list[bytes] = field(default_factory=list)
     _output_event: asyncio.Event = field(default_factory=asyncio.Event)
+    _write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _reader_task: asyncio.Task[None] | None = None
 
 
@@ -178,7 +179,9 @@ class SpritesPtyManager(BasePtyManager):
             raise KeyError(msg)
 
         if session.ws_cmd:
-            await session.ws_cmd._write_stdin(data)
+            # The SDK (since 0.9) splits large writes into several messages.
+            async with session._write_lock:
+                await session.ws_cmd._write_stdin(data)
 
     async def read(self, pty_id: str, size: int = 4096) -> bytes:
         """Read data from a PTY's output buffer.
