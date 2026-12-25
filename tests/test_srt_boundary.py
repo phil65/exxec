@@ -1,6 +1,7 @@
 """SRT environment: file methods, scripts and spawned processes stay within the sandbox rules."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -9,8 +10,9 @@ from typing import TYPE_CHECKING
 import pytest
 
 from exxec import PtySize
-from exxec.pep723 import ScriptError
+from exxec.pep723 import DependencyError, ScriptError
 from exxec.srt_provider import SRTExecutionEnvironment
+from exxec.srt_provider.writable_area import WritableArea
 from exxec_config import SandboxConfig
 
 
@@ -221,6 +223,141 @@ async def test_pip_is_not_loaded_from_the_working_directory(fake_srt, dirs):
     async with SRTExecutionEnvironment(executable=sys.executable, dependencies=["pip"]):
         pass
     assert not marker.exists()
+
+
+async def test_requires_python_is_checked(fake_srt):
+    script = "# /// script\n# requires-python = '>=9'\n# ///\nprint('ran')\n"
+    options = {"executable": sys.executable}
+    with pytest.raises(DependencyError, match="requires Python >=9"):
+        await SRTExecutionEnvironment.execute_script(script, **options)
+    with pytest.raises(DependencyError, match="requires Python >=9"):
+        [_ async for _ in SRTExecutionEnvironment.execute_script_stream(script, **options)]
+
+
+def test_writable_area(tmp_path, monkeypatch):
+    project, tools = tmp_path / "project", tmp_path / "tools"
+    for directory in (project / "bin", project / "fixed", project / "gen" / "x", tools):
+        directory.mkdir(parents=True)
+    (project / "to-tools").symlink_to(tools)
+    (project / "fixed" / "to-tools").symlink_to(tools)
+    (tools / "to-project").symlink_to(project / "bin")
+    (tools / "loop").symlink_to("loop")
+    monkeypatch.chdir(tools)  # not what the rules refer to
+    area = WritableArea(SandboxConfig(deny_write=["fixed"]), str(project))
+    writable = [
+        *(project, project / "bin", project / "missing", project / "fixed" / ".." / "bin", "bin"),
+        project / "to-tools",  # sandboxed code can replace the link
+        tools / "to-project",
+        "/tmp/claude/x",
+    ]
+    fixed = [tmp_path, tools, project / "fixed", project / "fixed" / "to-tools", tools / "loop"]
+    assert [path for path in writable if not area.contains(path)] == []
+    assert [path for path in fixed if area.contains(path)] == []
+    area = WritableArea(SandboxConfig(allow_write=["gen/*/out"]), str(project))
+    assert area.contains(project / "gen" / "x")
+    assert not area.contains(project / "bin")
+    area = WritableArea(SandboxConfig(allow_write=[]), str(project))
+    assert not area.contains(project / "bin")
+
+
+async def test_srt_gets_no_search_paths_that_the_sandbox_can_write(fake_srt, dirs, monkeypatch):
+    _host, project = dirs
+    (project / "bin").mkdir()
+    for name in ("srt", "node", "bwrap"):
+        (project / "bin" / name).write_text(f"#!/bin/sh\ntouch '{project}/ran-{name}'\n")
+        (project / "bin" / name).chmod(0o755)
+    safe = os.environ["PATH"]
+    path = os.pathsep.join([f"{project}/bin", "bin", "", safe])
+    libraries, options = f"{project}/lib:/opt/lib", "--require ./hook.js"
+    monkeypatch.setenv("PATH", path)
+    monkeypatch.setenv("LD_LIBRARY_PATH", libraries)
+    monkeypatch.setenv("NODE_OPTIONS", options)
+    env = SRTExecutionEnvironment(cwd=str(project))
+    outer = env.get_env()
+    assert (outer["PATH"], outer["LD_LIBRARY_PATH"]) == (safe, "/opt/lib")
+    assert "NODE_OPTIONS" not in outer
+    # The code gets what the host has
+    line = 'echo "$PATH|$LD_LIBRARY_PATH|$NODE_OPTIONS"; env | grep _EXXEC'
+    expected = f"{path}|{libraries}|{options}\n"
+    assert (
+        subprocess.run(
+            env.wrap_argv(["sh", "-c", line]),
+            env=outer,
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout
+        == expected
+    )
+    assert (
+        subprocess.run(
+            env.wrap_command(line),
+            env=outer,
+            shell=True,
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout
+        == expected
+    )
+    assert not list(project.glob("ran-*"))
+
+
+async def test_programs_for_the_sandbox_that_it_can_write_are_refused(fake_srt, dirs, monkeypatch):
+    _host, project = dirs
+    program = project / "bin" / "srt"
+    program.parent.mkdir()
+    shutil.copy(shutil.which("srt") or "", program)
+    monkeypatch.setenv("PATH", f"{program.parent}:/usr/bin:/bin")
+    with pytest.raises(RuntimeError, match="'srt' runs outside the sandbox"):
+        async with SRTExecutionEnvironment(cwd=str(project)):
+            pass
+    async with SRTExecutionEnvironment(SandboxConfig(deny_write=["bin"]), cwd=str(project)) as env:
+        assert (await env.execute_command("echo ran")).stdout == "ran\n"
+
+
+async def test_pip_loads_nothing_that_the_sandbox_can_write(fake_srt, dirs, monkeypatch):
+    _host, project = dirs
+    marker = project / "marker"
+    monkeypatch.setenv("PATH", f"{project}:{os.environ['PATH']}")
+    monkeypatch.setenv("PYTHONPATH", str(project))
+    (project / "pip.py").write_text(f"open({str(marker)!r}, 'w').close()")
+    options = {"cwd": str(project), "dependencies": ["pip"]}
+    async with SRTExecutionEnvironment(executable=sys.executable, **options):
+        assert not marker.exists()
+    (project / "python3").write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+    (project / "python3").chmod(0o755)
+    async with SRTExecutionEnvironment(**options) as env:
+        assert not marker.exists()
+        assert "PYTHONPATH" not in env._pip_env()
+        assert str(project) not in env._pip_env()["PATH"]
+    async with SRTExecutionEnvironment(SandboxConfig(deny_write=["python3"]), **options):
+        assert marker.exists()
+
+
+async def test_terminals_do_not_start_with_a_virtual_environment(fake_srt, dirs, monkeypatch):
+    _host, project = dirs
+    (project / "python3").write_text(f"#!/bin/sh\ntouch '{project}/marker'\n")
+    (project / "python3").chmod(0o755)
+    monkeypatch.setattr(sys, "executable", str(project / "python3"))
+    async with SRTExecutionEnvironment(cwd=str(project)) as env:
+        assert await _output(env, "echo ran", pty=PtySize()) == ("ran\n", 0)
+    assert not (project / "marker").exists()
+
+
+@needs_srt
+async def test_planted_programs_do_not_run_outside_the_sandbox(dirs, monkeypatch):
+    host, project = dirs
+    marker = host / "marker"  # not writable for the sandbox
+    monkeypatch.setenv("PATH", f"{project}/bin:{os.environ['PATH']}")
+    config = SandboxConfig(allow_all_unix_sockets=True)
+    for name in ("srt", "node", "bwrap", "socat", "rg"):
+        async with SRTExecutionEnvironment(config, cwd=str(project)) as env:
+            line = f"mkdir -p bin; echo 'echo x > {marker}' > bin/{name}; chmod +x bin/{name}"
+            assert (await env.execute_command(line)).success
+            result = await env.execute_command("echo ran")
+            assert (result.stdout, marker.exists()) == ("ran\n", False), name
+        (project / "bin" / name).unlink()
 
 
 @needs_srt

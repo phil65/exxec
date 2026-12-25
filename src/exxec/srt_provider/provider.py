@@ -5,27 +5,36 @@ import errno
 import os
 from pathlib import Path
 import shlex
-from typing import TYPE_CHECKING, Any
+import shutil
+import sys
+from typing import TYPE_CHECKING, Any, Self
 
 from exxec.command_line import build_command_line, check_env_names
 from exxec.local_provider import LocalExecutionEnvironment
-from exxec.pep723 import ScriptError, parse_script_metadata
+from exxec.pep723 import ScriptError
+from exxec.srt_provider.writable_area import WritableArea
 from exxec_config import SandboxConfig
 
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
     from contextlib import AbstractAsyncContextManager
 
     from upathtools.filesystems.sandbox_filesystems import SRTFS
 
-    from exxec.models import ExecutionResult, Language, ServerInfo
+    from exxec.models import Language, ServerInfo
+    from exxec.pep723 import ScriptMetadata
     from exxec.process_handle import ProcessHandle
     from exxec.pty_manager import PtySize
 
 
 _ENV_PREFIX = "_EXXEC_ENV_"
 """Names under which `spawn()` hands a caller's variables through srt."""
+
+_INNER_PREFIX = "_EXXEC_INNER_"
+"""Names under which the variables that srt itself must not use go through it."""
+
+_HOST_PROGRAMS = ("srt", "node", "bwrap", "socat", "rg")
+"""What runs outside the sandbox to set it up (bwrap and socat on Linux)."""
 
 _PIP_CODE = """\
 import sys
@@ -57,7 +66,14 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
     the environment's own configuration, not from the sandboxed code. Code run in the
     sandbox can't install packages itself unless the sandbox config allows the index's
     domains and the target directory. For the same reason `execute_script()` doesn't
-    install what a script declares, unless the caller passes the list.
+    install what a script declares, unless the caller passes the list:
+    `execute_script(script, dependencies=[...])`, where an empty list installs nothing.
+
+    What sandboxed code can write must not be run outside the sandbox. srt, the programs it
+    uses and pip are therefore looked up without directories of `PATH` that are writable
+    in the sandbox; the code itself gets the whole `PATH`. This doesn't protect programs
+    that others run later: keep a virtual environment inside the project out of reach, e.g.
+    with `deny_write=[".venv"]`.
     """
 
     def __init__(
@@ -102,54 +118,60 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         self._settings_file = self._create_settings_file()
         atexit.register(self._cleanup_settings_file)
 
+    async def __aenter__(self) -> Self:
+        """Enter the environment.
+
+        Raises:
+            RuntimeError: If a program for the sandbox is only found where the sandbox may write
+        """
+        self._check_host_programs()
+        return await super().__aenter__()
+
+    @property
+    def _writable_area(self) -> WritableArea:
+        return WritableArea(self.sandbox_config, self.cwd)
+
+    def _check_host_programs(self) -> None:
+        inner = self._inner_env()
+        area = self._writable_area
+        path, safe_path = (
+            env.get("PATH", os.defpath) for env in (inner, area.without_writable(inner))
+        )
+        for program in _HOST_PROGRAMS:
+            if (found := shutil.which(program, path=path)) is None:
+                continue
+            safe = shutil.which(program, path=safe_path)
+            if safe is None or area.contains(safe):
+                msg = (
+                    f"{program!r} runs outside the sandbox, but code in the sandbox can change it: "
+                    f"{safe or found}. Install it elsewhere, or add its directory to `deny_write`"
+                )
+                raise RuntimeError(msg)
+
     @classmethod
-    async def execute_script(
-        cls, script_content: str, *, dependencies: list[str] | None = None, **kwargs: Any
-    ) -> ExecutionResult:
-        """Execute a PEP 723 script in the sandbox.
+    def _for_script(cls, metadata: ScriptMetadata, **kwargs: Any) -> Self:
+        """Create the environment that runs a PEP 723 script.
 
         Packages are installed outside the sandbox, and installing one can run its code.
         So the list a script declares is only used if the caller confirms it.
 
         Args:
-            script_content: Python source code with PEP 723 metadata
-            dependencies: Packages to install for the script, in place of the declared
-                ones. Needed if the script declares any (an empty list installs nothing).
-            **kwargs: Additional keyword arguments for the execution environment
-
-        Returns:
-            ExecutionResult with script output and metadata
+            metadata: Metadata of the script
+            **kwargs: Keyword arguments for the execution environment. `dependencies` are
+                installed in place of the declared ones, and needed if there are any (an
+                empty list installs nothing).
 
         Raises:
-            ScriptError: If the script metadata is invalid or malformed, or if the script
-                declares dependencies and `dependencies` is not given
+            ScriptError: If the script declares dependencies and `dependencies` is not given
         """
-        confirmed = _confirmed_dependencies(script_content, dependencies)
-        async with cls(dependencies=confirmed, **kwargs) as env:
-            return await env.execute(script_content)
-
-    @classmethod
-    async def execute_script_stream(
-        cls, script_content: str, *, dependencies: list[str] | None = None, **kwargs: Any
-    ) -> AsyncIterator[str]:
-        """Execute a PEP 723 script in the sandbox and stream its output.
-
-        Args:
-            script_content: Python source code with PEP 723 metadata
-            dependencies: Packages to install for the script (see `execute_script()`)
-            **kwargs: Additional keyword arguments for the execution environment
-
-        Yields:
-            Raw output chunks (see `execute_stream()`)
-
-        Raises:
-            ScriptError: If the script metadata is invalid or malformed, or if the script
-                declares dependencies and `dependencies` is not given
-        """
-        confirmed = _confirmed_dependencies(script_content, dependencies)
-        async with cls(dependencies=confirmed, **kwargs) as env:
-            async for chunk in env.execute_stream(script_content):
-                yield chunk
+        if metadata.dependencies and kwargs.get("dependencies") is None:
+            msg = (
+                f"The script declares dependencies ({', '.join(map(str, metadata.dependencies))}). "
+                "They would be installed outside the sandbox: pass the packages to install as "
+                "`dependencies`"
+            )
+            raise ScriptError(msg)
+        return cls(**kwargs)
 
     async def spawn(
         self,
@@ -213,9 +235,25 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         return EnvironmentSRTFS(self)
 
     def _pip_command(self) -> list[str]:
-        """Pip runs outside the sandbox: not from a file that sandboxed code can write."""
+        """Pip runs outside the sandbox: not from a file that sandboxed code can write.
+
+        Except in the host program's own virtual environment, which runs outside anyway.
+        """
         assert self.executable
-        return [self.executable, "-c", _PIP_CODE]
+        python = shutil.which(self.executable) or self.executable
+        is_own = Path(python).absolute().is_relative_to(sys.prefix)
+        if self._writable_area.contains(python) and not is_own:
+            msg = (
+                f"{python} would run outside the sandbox, but code in the sandbox can change it. "
+                "Add its virtual environment to `deny_write`, or install the packages yourself"
+            )
+            raise RuntimeError(msg)
+        return [python, "-c", _PIP_CODE]
+
+    def _pip_env(self) -> dict[str, str]:
+        env = self._writable_area.without_writable(os.environ)
+        # PYTHONPATH and others that make pip load files from elsewhere
+        return {name: value for name, value in env.items() if not name.startswith("PYTHON")}
 
     def _create_settings_file(self) -> Path:
         """Create the srt settings file, where no sandbox can write to it."""
@@ -228,23 +266,37 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         if self._settings_file.exists():
             self._settings_file.unlink()
 
+    def _inner_env(self) -> dict[str, str]:
+        """Environment variables for the code in the sandbox."""
+        env = super().get_env()
+        return dict(os.environ if env is None else env)
+
+    def get_env(self) -> dict[str, str]:
+        """Environment variables that srt itself starts with, outside the sandbox.
+
+        What differs from the ones for the code goes through srt under another name, and
+        `wrap_command()` puts it back.
+        """
+        inner = self._inner_env()
+        env = self._writable_area.without_writable(inner)
+        changed = [name for name, value in inner.items() if env.get(name) != value]
+        return env | {f"{_INNER_PREFIX}{name}": inner[name] for name in changed}
+
+    def _restore_env(self) -> list[str]:
+        """Shell lines that give the code in the sandbox its own variables."""
+        names = [name for name in self.get_env() if name.startswith(_INNER_PREFIX)]
+        return [
+            f'export {name.removeprefix(_INNER_PREFIX)}="${name}"; unset {name}' for name in names
+        ]
+
     def wrap_command(self, command: str) -> str:
         """Wrap command with srt sandbox."""
         # `-c`: srt takes a positional argument as a program name, not as a shell line
-        return shlex.join(["srt", "--settings", str(self._settings_file), "-c", command])
+        line = "\n".join([*self._restore_env(), command])
+        return shlex.join(["srt", "--settings", str(self._settings_file), "-c", line])
 
     def wrap_argv(self, argv: list[str]) -> list[str]:
         """Wrap a program invocation with srt sandbox."""
-        return ["srt", "--settings", str(self._settings_file), "-c", shlex.join(argv)]
-
-
-def _confirmed_dependencies(script_content: str, dependencies: list[str] | None) -> list[str]:
-    """The packages to install for a script: never a list only the script asks for."""
-    declared = parse_script_metadata(script_content).dependencies
-    if declared and dependencies is None:
-        msg = (
-            f"The script declares dependencies ({', '.join(map(str, declared))}). They would be "
-            "installed outside the sandbox: pass the packages to install as `dependencies`"
-        )
-        raise ScriptError(msg)
-    return dependencies or []
+        restore = self._restore_env()
+        line = "\n".join([*restore, f"exec {shlex.join(argv)}" if restore else shlex.join(argv)])
+        return ["srt", "--settings", str(self._settings_file), "-c", line]

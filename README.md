@@ -105,6 +105,11 @@ outside the sandbox, since the list is the environment's own configuration. A li
 a script is not: `SRTExecutionEnvironment.execute_script()` raises `ScriptError` for a script that
 declares dependencies, unless you pass the packages to install as `dependencies=[...]`.
 
+`srt` itself, the programs it needs (`node`, `bwrap`, `socat`, `rg`) and `pip` run outside the sandbox,
+so directories of `PATH` that the sandbox may write to are left out for them. If one is only found
+there, entering the environment raises `RuntimeError`. Nothing protects what you run yourself later:
+if the project contains a virtual environment, add it to `deny_write`.
+
 ## Features
 
 ### Code execution
