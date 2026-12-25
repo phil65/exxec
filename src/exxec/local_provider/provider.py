@@ -3,20 +3,20 @@
 import asyncio
 import codecs
 import contextlib
-import inspect
 import os
 from pathlib import Path
 import platform
 import shutil
 import sys
 import time
-from typing import TYPE_CHECKING, Any, Literal, Self
+from typing import TYPE_CHECKING, Literal, Self
 
 from anyenv.processes import create_process, create_shell_process
 
 from exxec.base import ExecutionEnvironment, OSType
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
-from exxec.local_provider.utils import StreamCapture, find_executable
+from exxec.local_provider.in_process import CodeOutcome, CodeRun, capture_output, not_captured
+from exxec.local_provider.utils import find_executable
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
 from exxec.parse_output import (
@@ -135,6 +135,10 @@ def _platform_os_type() -> OSType:
 
 class LocalExecutionEnvironment(ExecutionEnvironment):
     """Executes code in the same process or isolated subprocess.
+
+    In the same process (the default), code runs in a thread. After a timeout, an async
+    `main()` is cancelled, while synchronous code can't be stopped and goes on. Code that
+    only works in the main thread, like `signal.signal()`, needs `isolated=True`.
 
     On POSIX every process it starts leads its own session; leaving the environment ends
     all those process groups, also those of commands that already finished (their
@@ -289,39 +293,19 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
         return await self._execute_local(code)
 
     async def _execute_local(self, code: str) -> ExecutionResult:
-        """Execute code directly in current process."""
+        """Execute code in a thread of the current process."""
         start_time = time.time()
-
         try:
-            namespace = {"__builtins__": __builtins__}
-            exec(code, namespace)
-
-            # Try to get result from main() function
-            if "main" in namespace and callable(namespace["main"]):
-                main_func = namespace["main"]
-                if inspect.iscoroutinefunction(main_func):
-                    # Run async function in executor to handle blocking calls properly
-                    def run_in_thread() -> Any:
-                        loop = asyncio.new_event_loop()
-                        asyncio.set_event_loop(loop)
-                        try:
-                            return loop.run_until_complete(main_func())
-                        finally:
-                            loop.close()
-
-                    result = await asyncio.wait_for(
-                        asyncio.to_thread(run_in_thread), timeout=self.default_command_timeout
-                    )
-                else:
-                    result = await asyncio.wait_for(
-                        asyncio.to_thread(main_func), timeout=self.default_command_timeout
-                    )
-            else:
-                result = namespace.get("_result")
-            return ExecutionResult(result=result, duration=time.time() - start_time, success=True)
-
-        except Exception as e:  # noqa: BLE001
+            with not_captured():
+                outcome = await CodeRun(code).run(self.default_command_timeout)
+        except TimeoutError as e:
             return ExecutionResult.failed(e, start_time)
+        if outcome.error is not None:
+            result = ExecutionResult.failed(outcome.error, start_time)
+            result.exit_code = outcome.exit_code
+            return result
+        duration = time.time() - start_time
+        return ExecutionResult(result=outcome.result, duration=duration, success=True)
 
     async def _start_code_process(
         self, *, stderr: Literal["pipe", "stdout"]
@@ -671,40 +655,16 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
     async def _stream_code_local(
         self, code: str, process_id: str
     ) -> AsyncGenerator[ExecutionEvent]:
-        """Execute code locally and stream events."""
+        """Execute code in a thread of the current process and stream events."""
         output_queue: asyncio.Queue[str | None] = asyncio.Queue()
-        stdout_capture = StreamCapture(sys.stdout, output_queue)
-        stderr_capture = StreamCapture(sys.stderr, output_queue)
-        timeout = self.default_command_timeout
-        time_limit = asyncio.timeout(timeout)
 
-        async def execute_code() -> None:
+        async def execute_code() -> CodeOutcome:
             try:
-                namespace = {"__builtins__": __builtins__}
-
-                with (
-                    contextlib.redirect_stdout(stdout_capture),
-                    contextlib.redirect_stderr(stderr_capture),
-                ):
-                    lang: Literal["python", "javascript", "typescript"] = (
-                        "javascript" if self.language == "typescript" else "python"
-                    )
-                    wrapped_code = wrap_code(code, lang)
-
-                    if self.language == "python":
-                        exec(wrapped_code, namespace)
-
-                        if "main" in namespace and callable(namespace["main"]):
-                            main_func = namespace["main"]
-                            async with time_limit:
-                                if inspect.iscoroutinefunction(main_func):
-                                    result = await main_func()
-                                else:
-                                    result = await asyncio.to_thread(main_func)
-                        else:
-                            result = namespace.get("_result")
-                        if result is not None:
-                            print(f"Result: {result}")
+                with capture_output(output_queue):
+                    outcome = await CodeRun(code).run(self.default_command_timeout)
+                    if outcome.result is not None:
+                        print(f"Result: {outcome.result}")
+                    return outcome
             finally:
                 output_queue.put_nowait(None)  # end of output
 
@@ -712,16 +672,16 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
         try:
             while (chunk := await output_queue.get()) is not None:
                 yield OutputEvent(process_id=process_id, data=chunk, stream="combined")
-            await execute_task
+            outcome = await execute_task
         except Exception as e:  # noqa: BLE001
-            timed_out = isinstance(e, TimeoutError) and time_limit.expired()
-            error = TimeoutError(f"Execution timed out after {timeout} seconds")
-            yield ProcessErrorEvent.failed(error if timed_out else e, process_id=process_id)
+            yield ProcessErrorEvent.failed(e, process_id=process_id)
         else:
-            yield ProcessCompletedEvent(process_id=process_id, exit_code=0)
+            if outcome.error is None:
+                yield ProcessCompletedEvent(process_id=process_id, exit_code=0)
+            else:
+                yield ProcessErrorEvent.failed(outcome.error, process_id, outcome.exit_code)
         finally:
-            # A closed stream ends the code. (Sync code runs on in its thread, but its
-            # output is no longer captured.)
+            # A closed stream ends the code (synchronous code can only be left alone).
             execute_task.cancel()
             await asyncio.gather(execute_task, return_exceptions=True)
 
