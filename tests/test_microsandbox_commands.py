@@ -118,3 +118,61 @@ async def test_sandbox_id_is_the_name_the_sandbox_was_created_with(monkeypatch):
         assert env.sandbox_id == created[0]
         assert created[0].startswith("demo-")
     assert env.sandbox_id is None
+
+
+async def test_timeout_is_passed_as_max_duration(monkeypatch):
+    seen_kwargs: list[dict[str, Any]] = []
+
+    class Sandbox:
+        async def stop(self) -> None:
+            pass
+
+        @classmethod
+        async def create(cls, _name: str, **kwargs: Any) -> Sandbox:
+            seen_kwargs.append(kwargs)
+            return cls()
+
+    monkeypatch.setattr(microsandbox, "Sandbox", Sandbox)
+    async with MicrosandboxExecutionEnvironment(timeout=420.0):
+        pass
+    assert seen_kwargs[0]["max_duration"] == 420.0  # noqa: PLR2004
+
+
+async def test_api_key_selects_remote_context(monkeypatch):
+    recorded: list[tuple[Any, dict[str, Any]]] = []
+
+    class FakeRemoteContext:
+        def __init__(self, *, api_key: str | None = None) -> None:
+            self.api_key = api_key
+
+    class FakeSandbox:
+        async def stop(self) -> None:
+            pass
+
+    class FakeCollection:
+        def __init__(self, ctx: Any) -> None:
+            self.ctx = ctx
+
+        async def create(self, _name: str, **kwargs: Any) -> FakeSandbox:
+            recorded.append((self.ctx, kwargs))
+            return FakeSandbox()
+
+    class Sandbox:
+        @staticmethod
+        def ctx(context: Any) -> FakeCollection:
+            return FakeCollection(context)
+
+        @classmethod
+        async def create(cls, _name: str, **_kwargs: Any) -> FakeSandbox:
+            msg = "expected Sandbox.ctx(RemoteContext(...)).create() when api_key is set"
+            raise AssertionError(msg)
+
+    monkeypatch.setattr(microsandbox, "Sandbox", Sandbox)
+    monkeypatch.setattr(microsandbox, "RemoteContext", FakeRemoteContext)
+    async with MicrosandboxExecutionEnvironment(api_key="msb_secret", timeout=600.0):
+        pass
+    assert len(recorded) == 1
+    ctx, kwargs = recorded[0]
+    assert isinstance(ctx, FakeRemoteContext)
+    assert ctx.api_key == "msb_secret"
+    assert kwargs["max_duration"] == 600.0  # noqa: PLR2004
