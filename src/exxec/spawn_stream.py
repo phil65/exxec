@@ -8,6 +8,7 @@ termination when the stream is closed.
 
 import asyncio
 import codecs
+import contextlib
 from typing import TYPE_CHECKING
 
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
@@ -29,6 +30,8 @@ async def stream_command_via_spawn(
     display_command: str | None = None,
 ) -> AsyncIterator[ExecutionEvent]:
     """Run a shell command via `env.spawn()` and stream its output as it is produced.
+
+    The command's stdin is empty: there is no way to send input.
 
     Args:
         env: Environment with `supports_spawn`
@@ -59,6 +62,10 @@ async def stream_command_via_spawn(
         return await asyncio.wait_for(awaitable, timeout=max(deadline - loop.time(), 0))
 
     async with handle:
+        # A command that reads stdin gets EOF instead of waiting for input that can't
+        # come. (Closing fails if the process has already exited.)
+        with contextlib.suppress(Exception):
+            await before_deadline(handle.close_stdin())
         chunks = decode_chunks(handle.output())
         try:
             while (chunk := await before_deadline(anext(chunks, None))) is not None:

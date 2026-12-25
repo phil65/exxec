@@ -124,12 +124,17 @@ class SshExecutionEnvironment(ExecutionEnvironment):
 
         Args:
             command: Shell command line
-            input: Data for the command's stdin
+            input: Data for the command's stdin (empty by default)
         """
+        import asyncssh
+
         connection = self._ensure_connected()
         command = self._prepend_env_vars(command)
-        # Output that isn't valid UTF-8 (binary files, Latin-1 text) must not fail the call
-        return await connection.run(wrap_command(command), input=input, errors="replace")
+        # Output that isn't valid UTF-8 (binary files, Latin-1 text) must not fail the call,
+        # and without input the command reads EOF instead of waiting (`input` wins).
+        return await connection.run(
+            wrap_command(command), input=input, stdin=asyncssh.DEVNULL, errors="replace"
+        )
 
     async def __aenter__(self) -> Self:
         """Establish SSH connection and set up remote environment."""

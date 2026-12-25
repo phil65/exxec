@@ -1,12 +1,14 @@
 """Tests for LocalExecutionEnvironment."""
 
 import os
+import subprocess
 import sys
 from typing import TYPE_CHECKING
 
 import pytest
 
 from exxec import LocalExecutionEnvironment
+from exxec.events import OutputEvent, ProcessErrorEvent
 
 
 if TYPE_CHECKING:
@@ -119,3 +121,69 @@ async def test_execute_command_honours_env_cwd(tmp_path: Path) -> None:
         result = await env.execute_command("pwd")
     assert result.exit_code == 0
     assert os.path.realpath((result.stdout or "").strip()) == os.path.realpath(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["raise ValueError('boom')", "def main(): raise ValueError('boom')"],
+)
+async def test_streamed_exception_ends_in_an_error_event(code: str) -> None:
+    async with LocalExecutionEnvironment() as env:
+        events = [event async for event in env.stream_code(f"print('before')\n{code}")]
+    assert next(e.data for e in events if isinstance(e, OutputEvent)) == "before"
+    assert isinstance(events[-1], ProcessErrorEvent)
+    assert (events[-1].error_type, events[-1].error) == ("ValueError", "boom")
+
+
+async def test_streamed_timeout_ends_in_an_error_event() -> None:
+    code = "import asyncio\nasync def main():\n    await asyncio.sleep(60)"
+    async with LocalExecutionEnvironment(default_command_timeout=0.05) as env:
+        events = [event async for event in env.stream_code(code)]
+    assert isinstance(events[-1], ProcessErrorEvent)
+    assert events[-1].error_type == "TimeoutError"
+    assert events[-1].error == "Execution timed out after 0.05 seconds"
+
+
+async def test_closing_the_code_stream_ends_the_code() -> None:
+    code = (
+        "import asyncio, os\n"
+        "async def main():\n"
+        "    print('running')\n"
+        "    try:\n"
+        "        await asyncio.sleep(60)\n"
+        "    finally:\n"
+        "        os.environ['EXXEC_TEST_ENDED'] = '1'\n"
+    )
+    stdout = sys.stdout
+    try:
+        async with LocalExecutionEnvironment() as env:
+            stream = env.stream_code(code)
+            async for event in stream:
+                if isinstance(event, OutputEvent):
+                    break
+            await stream.aclose()  # type: ignore[attr-defined]
+            assert os.environ.get("EXXEC_TEST_ENDED") == "1"
+            assert sys.stdout is stdout
+    finally:
+        os.environ.pop("EXXEC_TEST_ENDED", None)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses POSIX commands")
+def test_execute_command_does_not_read_the_hosts_stdin() -> None:
+    script = (
+        "import asyncio, sys\n"
+        "from exxec import LocalExecutionEnvironment\n"
+        "async def main():\n"
+        "    async with LocalExecutionEnvironment() as env:\n"
+        "        return (await env.execute_command('cat')).stdout\n"
+        "print([asyncio.run(main()), sys.stdin.read()])\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        input="host data",
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    assert result.stdout == "['', 'host data']\n"
