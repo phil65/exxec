@@ -1,5 +1,7 @@
 """Beam image setup and code streaming against fakes (no credentials needed)."""
 
+import subprocess
+import sys
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -21,7 +23,9 @@ if TYPE_CHECKING:
 
 def test_javascript_dependencies_install_in_one_build_step():
     image = get_image("javascript", ["lodash", "left pad"])
-    assert [step.command for step in image.build_steps] == ["npm install lodash 'left pad'"]
+    (step,) = image.build_steps
+    assert step.command.startswith("npm install lodash 'left pad' && ")
+    assert "/tmp/node_modules" in step.command  # where scripts look for packages
 
 
 def test_javascript_without_dependencies_has_no_build_steps():
@@ -142,7 +146,8 @@ async def test_js_ts_execute_and_stream_use_node_or_tsx_not_run_code(
     assert res.result == 9  # noqa: PLR2004
     assert res.stdout == "hello\n"
     args, kwargs = exec_calls[0]
-    assert args[:-1] == expected_cmd
+    assert args[:4] == ("sh", "-c", 'exec "$@" 2>&1', "sh")
+    assert args[4:-1] == expected_cmd
     assert args[-1].endswith(expected_ext)
     assert kwargs["cwd"] == "/app"
     assert kwargs["env"] == {"K": "V"}
@@ -153,14 +158,50 @@ async def test_js_ts_execute_and_stream_use_node_or_tsx_not_run_code(
     assert "".join(e.data for e in events if isinstance(e, OutputEvent)) == "hello\n"
     assert isinstance(events[-1], ProcessCompletedEvent)
     stream_args, stream_kwargs = exec_calls[1]
-    assert stream_args[:-1] == expected_cmd
+    assert stream_args[4:-1] == expected_cmd
     assert stream_args[-1].endswith(expected_ext)
     assert stream_kwargs["cwd"] == "/app"
     assert stream_kwargs["env"] == {"K": "V"}
     assert stream_args[-1] in deleted
 
 
-async def test_execute_command_kills_process_on_timeout():
+async def test_output_to_stderr_leaves_the_result_line_hidden():
+    """The SDK returns stdout, then stderr: text after the result line would show it."""
+    from beam import SandboxProcessResponse
+
+    def run_code(code: str, **_kwargs: object) -> object:
+        run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        return SandboxProcessResponse.from_output(
+            pid=1, exit_code=run.returncode, stdout=run.stdout, stderr=run.stderr
+        )
+
+    env = BeamExecutionEnvironment()
+    env.instance = SimpleNamespace(ok=True, process=SimpleNamespace(run_code=run_code))  # type: ignore[assignment]
+    code = "import sys\ndef main():\n    print('warning', file=sys.stderr)\n    return 5"
+    result = await env.execute(code)
+    assert (result.result, result.stdout) == (5, "warning\n")
+    result = await env.execute("x = (")
+    assert result.error is not None
+    assert "SyntaxError" in result.error
+
+
+async def test_time_limit_is_kept_in_the_sandbox():
+    """kill() ends the shell but not the programs it started."""
+    commands: list[tuple[str, ...]] = []
+
+    def exec_(*args: str, **_kwargs: object) -> FakeProcess:
+        commands.append(args)
+        return FakeProcess(["partial\n"], exit_code=124)
+
+    env = BeamExecutionEnvironment()
+    env.instance = SimpleNamespace(ok=True, process=SimpleNamespace(exec=exec_))  # type: ignore[assignment]
+    result = await env.execute_command("sleep 60", timeout=3)
+    assert commands == [("sh", "-c", "timeout -k 2 3 sh -c 'sleep 60'")]
+    assert (result.error_type, result.stdout) == ("TimeoutError", "partial")
+
+
+async def test_execute_command_kills_process_on_timeout(monkeypatch: pytest.MonkeyPatch):
+    """Also if the sandbox doesn't report the end."""
     import threading
 
     killed = threading.Event()
@@ -176,6 +217,7 @@ async def test_execute_command_kills_process_on_timeout():
         def kill(self) -> None:
             killed.set()
 
+    monkeypatch.setattr("exxec.beam_provider.provider._WAIT_MARGIN", -1.9)
     proc = HangingProcess()
     env = BeamExecutionEnvironment()
     env.instance = SimpleNamespace(  # type: ignore[assignment]
