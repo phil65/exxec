@@ -1,6 +1,7 @@
 """Remote callable wrapper utilities."""
 
 import annotationlib
+import base64
 import inspect
 import json
 import shlex
@@ -18,6 +19,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from exxec.base import ExecutionEnvironment
+    from exxec.models import ExecutionResult
 
 MODULE_TO_PACKAGE = {
     "cv2": "opencv-python",
@@ -27,52 +29,102 @@ MODULE_TO_PACKAGE = {
     "bs4": "beautifulsoup4",
 }
 
-CODE = """
-import json
-import sys
-from {module_path} import {func_name}
+RESULT_MARKER = "__EXXEC_RESULT__"
+"""Starts the line with the result; the function may print, too."""
 
-# Deserialize arguments
-args = json.loads(sys.argv[1])
-kwargs = json.loads(sys.argv[2])
+MAX_COMMAND_LENGTH = 30_000
+"""Longer command lines go through a file. Linux allows 128 KiB for one argument, and the
+line is one for the shell that runs it, possibly quoted once or twice more on the way."""
 
-# Execute function
-result = {func_name}(*args, **kwargs)
+_CHUNK_LENGTH = 60_000
 
-# Serialize result - handle Pydantic models specially
-if hasattr(result, 'model_dump'):
-    # Pydantic model - serialize to dict first
-    result_data = result.model_dump()
-else:
-    result_data = result
+IMPORT_CODE = """
+import importlib
 
-print(json.dumps(result_data, default=str))
+def resolve(path, attributes):
+    # `attributes` empty: `path` names both, the module is its longest part that is one
+    if attributes:
+        found = importlib.import_module(path)
+        for name in attributes.split("."):
+            found = getattr(found, name)
+        return found
+    module, _, attributes = path.rpartition(".")
+    while True:
+        try:
+            return resolve(module, attributes)
+        except ModuleNotFoundError as e:
+            missing = e.name is not None and f"{{module}}.".startswith(f"{{e.name}}.")
+            if not missing or "." not in module:
+                raise
+        module, _, name = module.rpartition(".")
+        attributes = f"{{name}}.{{attributes}}"
+
+function = resolve({module!r}, {attributes!r})
 """
 
 MAIN_MODULE_CODE = """
-import json
-import sys
-
 {imports}
 
 {source_code}
 
-# Deserialize arguments
-args = json.loads(sys.argv[1])
-kwargs = json.loads(sys.argv[2])
-
-# Execute function
-result = {func_name}(*args, **kwargs)
-
-# Serialize result - handle Pydantic models specially
-if hasattr(result, 'model_dump'):
-    # Pydantic model - serialize to dict first
-    result_data = result.model_dump()
-else:
-    result_data = result
-
-print(json.dumps(result_data, default=str))
+function = {func_name}
 """
+
+CALL_CODE = """
+import asyncio
+import inspect
+import json
+
+async def wait_for(awaitable):
+    return await awaitable
+
+args, kwargs = json.loads({arguments!r})
+result = function(*args, **kwargs)
+if inspect.isawaitable(result):
+    result = asyncio.run(wait_for(result))
+# Pydantic models: serialize to dict first
+result_data = result.model_dump() if hasattr(result, "model_dump") else result
+print("\\n{marker}" + json.dumps(result_data, default=str))
+"""
+
+
+async def _run_script(env: ExecutionEnvironment, script: str) -> ExecutionResult:
+    """Run a Python script with the environment's `python`.
+
+    Only through commands: where the filesystem's files are for a command, and whether
+    there is a filesystem, depends on the provider.
+    """
+    command = shlex.join(["python", "-c", script])
+    if len(command.encode()) <= MAX_COMMAND_LENGTH:
+        return await env.execute_command(command)
+    created = await env.execute_command("mktemp")
+    if not created.success:
+        return created
+    path = shlex.quote((created.stdout or "").strip())
+    try:
+        data = base64.b64encode(script.encode()).decode()
+        for start in range(0, len(data), _CHUNK_LENGTH):
+            chunk = data[start : start + _CHUNK_LENGTH]
+            written = await env.execute_command(f"printf %s {chunk} >> {path}")
+            if not written.success:
+                return written
+        loader = "import base64, sys; exec(base64.b64decode(open(sys.argv[1], 'rb').read()))"
+        return await env.execute_command(f"python -c {shlex.quote(loader)} {path}")
+    finally:
+        await env.execute_command(f"rm -f {path}")
+
+
+def _find_result(output: str) -> str:
+    """Return the JSON of the result line, ignoring what the function printed.
+
+    Raises:
+        RuntimeError: If the function ended the interpreter before there was a result
+    """
+    for line in reversed(output.split("\n")):
+        if line.startswith(RESULT_MARKER):
+            return line.removeprefix(RESULT_MARKER)
+    msg = "Remote execution failed: the function reported no result"
+    raise RuntimeError(msg)
 
 
 def infer_package_dependencies(import_path: str) -> list[str]:
@@ -105,10 +157,11 @@ def create_remote_callable[R, **CallableP, **EnvP](
     """Create a remote-executing version of a callable.
 
     Analyzes the callable to infer dependencies, then returns a wrapped
-    version that executes in an isolated environment.
+    version that executes in an isolated environment. An async function is awaited there.
 
     Args:
-        callable_obj: Function or import path to wrap
+        callable_obj: Function (also a static method or an async function) or import path
+            to wrap
         env_class: ExecutionEnvironment class to use
         *args: Constructor arguments for the environment
         **kwargs: Constructor keyword arguments for the environment
@@ -118,11 +171,10 @@ def create_remote_callable[R, **CallableP, **EnvP](
     """
     # Get import path and capture return type
     return_type = None
+    module, attributes = "", ""
     if isinstance(callable_obj, str):
-        import_path = callable_obj
+        import_path = module = callable_obj
         is_main_module = False
-        source_code = None
-        func_name = import_path.split(".")[-1]
     else:
         try:  # Capture return type annotation for type-safe deserialization
             # FORWARDREF: names imported only under TYPE_CHECKING become ForwardRefs
@@ -136,9 +188,10 @@ def create_remote_callable[R, **CallableP, **EnvP](
 
         module = callable_obj.__module__
         if hasattr(callable_obj, "__qualname__"):
-            import_path = f"{module}.{callable_obj.__qualname__}"
+            attributes = callable_obj.__qualname__
         else:
-            import_path = f"{module}.{callable_obj.__class__.__qualname__}"
+            attributes = callable_obj.__class__.__qualname__
+        import_path = f"{module}.{attributes}"
         is_main_module = module == "__main__"  # Handle __main__ module case
         if is_main_module:
             # Get source and dedent it
@@ -170,8 +223,6 @@ def create_remote_callable[R, **CallableP, **EnvP](
             all_classes = "\n".join(class_defs)
             imports_and_classes = f"{all_imports}\n\n{all_classes}".strip()
         else:
-            source_code = None
-            func_name = import_path.split(".")[-1]
             imports_and_classes = ""
     # Infer package dependencies
     dependencies = infer_package_dependencies(import_path)
@@ -194,42 +245,33 @@ def create_remote_callable[R, **CallableP, **EnvP](
                 imports=imports_and_classes, source_code=source_code, func_name=func_name
             )
         else:
-            module_path = ".".join(import_path.split(".")[:-1])
-            code = CODE.format(module_path=module_path, func_name=func_name)
+            code = IMPORT_CODE.format(module=module, attributes=attributes)
+        arguments = json.dumps([func_args, func_kwargs], default=str)
+        code += CALL_CODE.format(arguments=arguments, marker=RESULT_MARKER)
 
         # Set up environment and execute
         # Merge dependencies with user kwargs, user kwargs take precedence
         env_kwargs = {"dependencies": dependencies, **kwargs}
 
         async with env_class(*args, **env_kwargs) as env:  # type: ignore
-            args_json = json.dumps(func_args, default=str)
-            kwargs_json = json.dumps(func_kwargs, default=str)
-            # Execute with arguments passed as command line args
-            # Use shlex.quote to properly escape the arguments
-            escaped_code = shlex.quote(code)
-            escaped_args = shlex.quote(args_json)
-            escaped_kwargs = shlex.quote(kwargs_json)
-
-            result = await env.execute_command(
-                f"python -c {escaped_code} {escaped_args} {escaped_kwargs}"
-            )
+            result = await _run_script(env, code)
 
             if not result.success:
                 msg = f"Remote execution failed: {result.error}"
                 raise RuntimeError(msg)
 
+            result_str = _find_result(result.stdout or "")
             # Parse result with type validation if return type is available
             if return_type is not None:
                 try:
-                    result_str = result.stdout or "null"
                     return anyenv.load_json(result_str, return_type=return_type)  # type: ignore[no-any-return]
                 except TypeError:
                     # Fallback: if type validation fails, try reconstructing from dict
-                    data = anyenv.load_json(result.stdout or "null")
+                    data = anyenv.load_json(result_str)
                     if hasattr(return_type, "model_validate") and isinstance(data, dict):
                         return return_type.model_validate(data)  # type: ignore[no-any-return]
                     return data  # type: ignore[no-any-return]
-            return anyenv.load_json(result.stdout or "null")  # type: ignore[no-any-return]
+            return anyenv.load_json(result_str)  # type: ignore[no-any-return]
 
     return remote_wrapper
 
