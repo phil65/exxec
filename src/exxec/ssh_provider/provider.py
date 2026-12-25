@@ -411,7 +411,7 @@ class SshExecutionEnvironment(ExecutionEnvironment):
             raw_out, raw_err = result.stdout, result.stderr
             stdout = raw_out.decode() if isinstance(raw_out, bytes) else (raw_out or "")
             stderr = raw_err.decode() if isinstance(raw_err, bytes) else (raw_err or "")
-            execution_result, error_info = parse_output(stdout)
+            execution_result, error_info = parse_output(stdout, result.returncode)
             stdout = strip_result_line(stdout)
             if result.returncode == 0 and error_info is None:
                 return ExecutionResult(

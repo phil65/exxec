@@ -251,7 +251,7 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
                 envs=self.get_env(),
                 timeout=_limit(self.default_command_timeout),
             )
-            execution_result, error_info = parse_output(result.stdout)
+            execution_result, error_info = parse_output(result.stdout, result.exit_code)
             stdout = strip_result_line(result.stdout)
             if result.exit_code == 0 and error_info is None:
                 return ExecutionResult(
@@ -268,7 +268,7 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
                 duration=time.time() - start_time,
                 success=False,
                 exit_code=result.exit_code,
-                error=(error_info or {}).get("error", "Command execution failed"),
+                error=(error_info or {}).get("error", result.stderr or "Command execution failed"),
                 error_type=(error_info or {}).get("type", "ExecutionError"),
                 stdout=stdout,
                 stderr=result.stderr,

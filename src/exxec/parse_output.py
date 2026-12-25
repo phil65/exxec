@@ -32,8 +32,18 @@ def _parse_result_line(line: str) -> dict[str, Any]:
     return data
 
 
-def parse_output(output: str) -> tuple[Any, dict[str, Any] | None]:
-    """Parse result from sandbox output."""
+def parse_output(output: str, exit_code: int | None = None) -> tuple[Any, dict[str, Any] | None]:
+    """Parse result from sandbox output.
+
+    Args:
+        output: The output of wrapped code
+        exit_code: How the program ended. A failure without a result line has its reason
+            in stderr (syntax error, exception outside of `main()`), so then there is no
+            error of ours to report.
+
+    Returns:
+        The result, and `error` and `type` if the code failed or there is no result
+    """
     try:
         lines = output.strip().split("\n")
         # The wrapper prints its result line last: a marker in the user's output must not win
@@ -55,6 +65,8 @@ def parse_output(output: str) -> tuple[Any, dict[str, Any] | None]:
     except Exception as e:  # noqa: BLE001
         return None, {"error": str(e), "type": type(e).__name__}
     else:
+        if exit_code:
+            return None, None
         return None, {"error": "No execution result found", "type": "ParseError"}
 
 

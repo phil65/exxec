@@ -3,6 +3,7 @@
 import asyncio
 import shutil
 import sys
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -175,6 +176,20 @@ async def test_execute_calls_main_reads_result_and_reports_errors(env: SshExecut
     assert err_res.error_type == "ValueError"
     assert err_res.error is not None
     assert "boom" in err_res.error
+
+
+async def test_execute_reports_errors_outside_of_main(
+    env: SshExecutionEnvironment, monkeypatch: pytest.MonkeyPatch
+):
+    async def run(_cmd: str, timeout: float | None = None) -> SimpleNamespace:
+        return SimpleNamespace(returncode=1, stdout="", stderr="SyntaxError: '(' was never closed")
+
+    # The server of these tests has no stderr of its own
+    monkeypatch.setattr(env, "run_in_working_dir", run)
+    result = await env.execute("x = (")
+    assert result.success is False
+    assert result.exit_code == 1
+    assert result.error == "SyntaxError: '(' was never closed"
 
 
 async def test_stream_code_hides_result_line_and_reports_main_error(env: SshExecutionEnvironment):

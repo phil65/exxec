@@ -286,6 +286,15 @@ async def test_microsandbox_execute_calls_main_reads_result_and_handles_language
         assert args[-1].endswith(expected_ext)
 
 
+async def test_microsandbox_reports_errors_outside_of_main(tmp_path: Path) -> None:
+    env = MicrosandboxExecutionEnvironment()
+    env.sandbox = _FakeMicrosandbox(tmp_path)  # type: ignore[assignment]
+    result = await env.execute("x = (")
+    assert result.success is False
+    assert result.error is not None
+    assert "SyntaxError" in result.error
+
+
 async def test_daytona_execute_passes_code_via_file(tmp_path: Path) -> None:
     fake = _FakeDaytonaSandbox(tmp_path)
     env = _make_daytona_env(fake)

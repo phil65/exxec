@@ -257,7 +257,7 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
             execution = await sandbox.exec(cmd, args, cwd=self.cwd, env=self.get_env() or None)
             stdout = execution.stdout_text
             stderr = execution.stderr_text
-            execution_result, error_info = parse_output(stdout)
+            execution_result, error_info = parse_output(stdout, execution.exit_code)
             stdout = strip_result_line(stdout)
             if execution.success and error_info is None:
                 return ExecutionResult(
