@@ -232,7 +232,7 @@ async def test_pty_sets_term_and_echoes_input() -> None:
 async def test_pty_resize_delivers_sigwinch() -> None:
     async with LocalExecutionEnvironment() as env:
         script = (
-            "import os, signal, sys\n"
+            "import os, signal, sys, time\n"
             "def on_winch(*_):\n"
             "    size = os.get_terminal_size()\n"
             # os.write + os._exit: print() in a signal handler fails with "reentrant
@@ -241,7 +241,9 @@ async def test_pty_resize_delivers_sigwinch() -> None:
             "    os._exit(0)\n"
             "signal.signal(signal.SIGWINCH, on_winch)\n"
             "print('ready', flush=True)\n"
-            "signal.pause()\n"
+            # Not signal.pause(): it waits forever if the signal arrives just before the call.
+            "while True:\n"
+            "    time.sleep(0.05)\n"
         )
         async with await env.spawn(PY, ["-c", script], pty=PtySize()) as handle:
             chunks: list[bytes] = []

@@ -181,7 +181,7 @@ async def test_pty_initial_size_and_resize_via_stty() -> None:
     async with LocalExecutionEnvironment() as env:
         sandbox = LocalModalSandbox(env)
         script = (
-            "import os, signal, sys\n"
+            "import os, signal, sys, time\n"
             "s = os.get_terminal_size()\n"
             "print('tty', sys.stdout.isatty(), s.lines, s.columns, flush=True)\n"
             "def on_winch(*_):\n"
@@ -196,8 +196,9 @@ async def test_pty_initial_size_and_resize_via_stty() -> None:
             "    os._exit(4)\n"
             "signal.signal(signal.SIGWINCH, on_winch)\n"
             "print('ready', flush=True)\n"
+            # Not signal.pause(): it waits forever if the signal arrives just before the call.
             "while True:\n"
-            "    signal.pause()\n"
+            "    time.sleep(0.05)\n"
         )
         handle = await ModalProcessHandle.start(
             as_sandbox(sandbox),

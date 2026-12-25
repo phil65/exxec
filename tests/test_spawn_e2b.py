@@ -97,7 +97,7 @@ async def test_kill_reports_signal_exit_codes(e2b_env: E2bExecutionEnvironment) 
 
 async def test_pty_command_size_input_resize(e2b_env: E2bExecutionEnvironment) -> None:
     script = (
-        "import os, signal, sys\n"
+        "import os, signal, sys, time\n"
         "s = os.get_terminal_size()\n"
         "print('tty', sys.stdout.isatty(), s.lines, s.columns, flush=True)\n"
         "print('got', input(), flush=True)\n"
@@ -109,7 +109,9 @@ async def test_pty_command_size_input_resize(e2b_env: E2bExecutionEnvironment) -
         "    os._exit(4)\n"
         "signal.signal(signal.SIGWINCH, on_winch)\n"
         "print('ready', flush=True)\n"
-        "signal.pause()\n"
+        # Not signal.pause(): it waits forever if the signal arrives just before the call.
+        "while True:\n"
+        "    time.sleep(0.05)\n"
     )
     size = PtySize(rows=33, cols=99)
     async with await e2b_env.spawn("python3", ["-c", script], pty=size) as handle:

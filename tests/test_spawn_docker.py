@@ -121,7 +121,7 @@ async def test_kill_escalates_to_sigkill(docker_env: DockerExecutionEnvironment)
 
 async def test_pty_size_term_and_resize(docker_env: DockerExecutionEnvironment) -> None:
     script = (
-        "import os, signal, sys\n"
+        "import os, signal, sys, time\n"
         "size = os.get_terminal_size()\n"
         "print('term', os.environ['TERM'], sys.stdout.isatty(), flush=True)\n"
         "print('size', size.lines, size.columns, flush=True)\n"
@@ -133,7 +133,9 @@ async def test_pty_size_term_and_resize(docker_env: DockerExecutionEnvironment) 
         "    os._exit(0)\n"
         "signal.signal(signal.SIGWINCH, on_winch)\n"
         "print('ready', flush=True)\n"
-        "signal.pause()\n"
+        # Not signal.pause(): it waits forever if the signal arrives just before the call.
+        "while True:\n"
+        "    time.sleep(0.05)\n"
     )
     size = PtySize(rows=33, cols=77)
     async with await docker_env.spawn("python", ["-c", script], pty=size) as handle:
