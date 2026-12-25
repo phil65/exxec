@@ -4,6 +4,12 @@ import re
 import shlex
 
 
+TIMEOUT_EXIT_CODE = 124
+"""What coreutils `timeout` exits with when the limit was hit."""
+
+KILL_AFTER = 2
+"""Seconds a command gets to end after TERM."""
+
 _ENV_VAR_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -86,8 +92,8 @@ def with_timeout(command_line: str, timeout: float | None) -> str:
     """Limit a shell command line's run time with coreutils `timeout`.
 
     The line runs in its own `sh -c`, so builtins (`cd`, `export`) and compound
-    commands (`a && b`) work and are limited as a whole. Exit code 124 means the
-    limit was hit.
+    commands (`a && b`) work and are limited as a whole. At the limit it gets TERM, and
+    KILL if it goes on. `hit_timeout()` tells from the exit code whether that happened.
 
     Args:
         command_line: Shell command line
@@ -98,4 +104,21 @@ def with_timeout(command_line: str, timeout: float | None) -> str:
     """
     if timeout is None:
         return command_line
-    return f"timeout {timeout:g} sh -c {shlex.quote(command_line)}"
+    return f"timeout -k {KILL_AFTER} {timeout:g} sh -c {shlex.quote(command_line)}"
+
+
+def hit_timeout(exit_code: int | None, timeout: float | None, duration: float) -> bool:
+    """Whether a `with_timeout()` command line ended because of its limit.
+
+    Args:
+        exit_code: Exit code of the command line
+        timeout: The limit it was given
+        duration: Seconds from before its start until after its end
+    """
+    if timeout is None:
+        return False
+    if exit_code == TIMEOUT_EXIT_CODE:
+        return True
+    # `timeout` kills itself along with the command: 137 from a shell, -9 otherwise. The
+    # same code can come from the command or the system (out of memory), but earlier.
+    return exit_code in (128 + 9, -9) and duration >= timeout

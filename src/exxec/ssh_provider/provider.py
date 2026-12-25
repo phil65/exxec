@@ -8,7 +8,12 @@ from typing import TYPE_CHECKING, Any, Protocol, Self
 import uuid
 
 from exxec.base import ExecutionEnvironment
-from exxec.command_line import build_remote_command_line, with_timeout
+from exxec.command_line import (
+    TIMEOUT_EXIT_CODE,
+    build_remote_command_line,
+    hit_timeout,
+    with_timeout,
+)
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
 from exxec.exceptions import NotInitializedError
 from exxec.log import get_logger
@@ -472,7 +477,8 @@ class SshExecutionEnvironment(ExecutionEnvironment):
             success = result.returncode == 0
             stderr = err.decode() if isinstance(err := result.stderr, bytes) else err
             stdout = out.decode() if isinstance(out := result.stdout, bytes) else out
-            timed_out = effective_timeout is not None and result.returncode == 124  # noqa: PLR2004
+            duration = time.time() - start_time
+            timed_out = hit_timeout(result.returncode, effective_timeout, duration)
             error: str | None = None
             if timed_out:
                 error = f"Command timed out after {effective_timeout} seconds"
@@ -481,11 +487,11 @@ class SshExecutionEnvironment(ExecutionEnvironment):
             error_type = "TimeoutError" if timed_out else "RemoteCommandError"
             return ExecutionResult(
                 result=result.stdout if success else None,
-                duration=time.time() - start_time,
+                duration=duration,
                 success=success,
                 error=error,
                 error_type=error_type if not success else None,
-                exit_code=result.returncode,
+                exit_code=TIMEOUT_EXIT_CODE if timed_out else result.returncode,
                 stdout=stdout,
                 stderr=stderr,
             )
