@@ -246,6 +246,37 @@ async def test_streaming_kill_closes_stream() -> None:
     assert info["exit_code"] == KILLED_EXIT_CODE
 
 
+@pytest.mark.parametrize("manager_class", [SpawnProcessManager, StreamingProcessManager])
+async def test_waiting_for_exit_can_time_out_and_be_cancelled(manager_class) -> None:
+    async with LocalExecutionEnvironment() as env:
+        manager = manager_class(env)
+        process_id = await manager.start_process("sleep 30")
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(manager.wait_for_exit(process_id), 0.1)
+        waiter = asyncio.create_task(manager.wait_for_exit(process_id))
+        await asyncio.sleep(0)
+        waiter.cancel()
+        await asyncio.wait([waiter])
+        assert waiter.cancelled()
+        assert (await manager.get_process_info(process_id))["is_running"]
+
+        waiter = asyncio.create_task(manager.wait_for_exit(process_id))
+        await asyncio.sleep(0)
+        await manager.kill_process(process_id)
+        assert await waiter != 0
+        assert await manager.wait_for_exit(process_id) == KILLED_EXIT_CODE
+
+
+async def test_streaming_kill_reports_the_kill_to_a_waiter() -> None:
+    env = RecordingEnvironment(block=True)
+    manager = StreamingProcessManager(env)
+    process_id = await manager.start_process("serve")
+    waiter = asyncio.create_task(manager.wait_for_exit(process_id))
+    await asyncio.sleep(0)
+    await manager.kill_process(process_id)
+    assert await waiter == KILLED_EXIT_CODE
+
+
 def test_build_remote_command_line_rejects_invalid_env_names() -> None:
     with pytest.raises(ValueError, match="Invalid environment variable names"):
         build_remote_command_line("true", None, {"BAD NAME": "x"})
