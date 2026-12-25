@@ -331,7 +331,10 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
             return
         from exxec.local_provider.process_handle import _group_alive
 
-        self._process_groups = {g for g in self._process_groups if _group_alive(g)}
+        # In place: the filesystem's synchronous methods get here from another thread.
+        for group in tuple(self._process_groups):
+            if not _group_alive(group):
+                self._process_groups.discard(group)
         self._process_groups.add(pid)
 
     def get_fs(self) -> AsyncFileSystem:

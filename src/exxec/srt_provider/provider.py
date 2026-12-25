@@ -27,6 +27,9 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
 
     Requires `srt` CLI to be installed: `npm install -g @anthropic-ai/sandbox-runtime`
 
+    The file methods (`get_fs()`, `set_file_content()`, ...) follow the same rules as
+    commands. Relative paths in the rules refer to the environment's `cwd`.
+
     `dependencies` are installed with `pip install` when the environment is entered,
     outside the sandbox (with the host's network and file access): the list comes from
     the environment's own configuration, not from the sandboxed code. Code run in the
@@ -77,20 +80,13 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         atexit.register(self._cleanup_settings_file)
 
     def get_fs(self) -> SRTFS:
-        """Get sandboxed filesystem."""
-        from upathtools.filesystems.sandbox_filesystems import SRTFS
+        """Get a filesystem whose operations run as commands of this environment.
 
-        return SRTFS(
-            allowed_domains=self.sandbox_config.allowed_domains,
-            denied_domains=self.sandbox_config.denied_domains,
-            allow_unix_sockets=self.sandbox_config.allow_unix_sockets,
-            allow_all_unix_sockets=self.sandbox_config.allow_all_unix_sockets,
-            allow_local_binding=self.sandbox_config.allow_local_binding,
-            deny_read=self.sandbox_config.deny_read,
-            allow_write=self.sandbox_config.allow_write,
-            deny_write=self.sandbox_config.deny_write,
-            timeout=self.default_command_timeout,
-        )
+        So they follow the same sandbox rules, and relative paths refer to `cwd`.
+        """
+        from exxec.srt_provider.filesystem import EnvironmentSRTFS
+
+        return EnvironmentSRTFS(self)
 
     def _create_settings_file(self) -> Path:
         """Create the srt settings file, where no sandbox can write to it."""

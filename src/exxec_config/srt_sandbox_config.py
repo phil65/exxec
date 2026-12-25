@@ -6,7 +6,11 @@ from pydantic import BaseModel, Field
 
 
 class SandboxConfig(BaseModel):
-    """Configuration for sandbox-runtime restrictions."""
+    """Configuration for sandbox-runtime restrictions.
+
+    They hold for commands and file operations alike. Relative paths refer to the
+    environment's working directory (`cwd`), `~` to the home directory.
+    """
 
     # Network settings
     allowed_domains: list[str] = Field(
