@@ -7,6 +7,7 @@ from exxec.pep723 import (
     DependencyError,
     ScriptError,
     check_python_version,
+    missing_dependencies,
     parse_script_metadata,
 )
 
@@ -109,3 +110,38 @@ def test_check_python_version():
         check_python_version("<3.0", "script.py")
     with pytest.raises(DependencyError, match="Invalid Python version specifier"):
         check_python_version("not a spec", "script.py")
+
+
+@pytest.mark.parametrize(
+    ("spec", "version", "matches"),
+    [
+        (">=3.14", "3.14.0+", True),
+        (">=3.15", "3.15.0b4", True),  # like uv: a pre-release counts as its release
+        (">=3.11", "3.15.0b4", True),
+        ("<3.15", "3.15.0b4", False),
+        (">=3.13", "3.12.9", False),
+    ],
+)
+def test_check_python_version_of_another_interpreter(spec: str, version: str, matches: bool):
+    if matches:
+        check_python_version(spec, "script.py", version)
+        return
+    with pytest.raises(DependencyError, match=f"requires Python {spec}.* {version}"):
+        check_python_version(spec, "script.py", version)
+
+
+def test_parse_script_metadata_with_windows_line_ends():
+    script = SCRIPT.replace("\n", "\r\n")
+    assert parse_script_metadata(script) == parse_script_metadata(SCRIPT)
+
+
+def test_missing_dependencies():
+    dependencies = [
+        "pytest",
+        "Pytest>=1",
+        "no-such-package-exxec; python_version < '3'",
+        "no-such-package-exxec",
+        "pytest<1",
+        "--index-url=https://example.com",
+    ]
+    assert missing_dependencies(dependencies) == dependencies[3:]

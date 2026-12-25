@@ -174,7 +174,9 @@ async with config.get_provider() as env:
 `create_remote_callable(func, DockerExecutionEnvironment)` wraps a function so that each call
 runs inside a fresh environment, with dependencies inferred from its module.
 `ExecutionEnvironment.execute_script()` runs a script with PEP 723 inline metadata and installs
-its declared dependencies.
+its declared dependencies. A local script with dependencies that the host program doesn't have
+runs in a separate interpreter (`isolated=True`). A Python that doesn't match `requires-python`
+raises `DependencyError`.
 
 ## Documentation
 

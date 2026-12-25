@@ -60,6 +60,7 @@ def parse_script_metadata(content: str) -> ScriptMetadata:
         lines = match.group("content").splitlines(keepends=True)
         return "".join(line[2:] if line.startswith("# ") else line[1:] for line in lines)
 
+    content = content.replace("\r\n", "\n")
     # Find script metadata blocks
     matches = list(
         filter(lambda m: m.group("type") == "script", re.finditer(SCRIPT_REGEX, content))
@@ -100,26 +101,53 @@ def parse_script_metadata(content: str) -> ScriptMetadata:
         raise ScriptError(msg) from exc
 
 
-def check_python_version(version_spec: str, script_path: str) -> None:
-    """Check if current Python version matches the requirement.
+def missing_dependencies(dependencies: list[str]) -> list[str]:
+    """Return the dependencies that aren't installed in this process's interpreter.
+
+    Args:
+        dependencies: PEP 508 requirements; what can't be parsed counts as missing
+    """
+    from importlib import metadata
+
+    from packaging.requirements import InvalidRequirement, Requirement
+
+    def is_installed(dependency: str) -> bool:
+        try:
+            requirement = Requirement(dependency)
+            if requirement.marker is not None and not requirement.marker.evaluate():
+                return True  # not needed here
+            version = metadata.version(requirement.name)
+        except InvalidRequirement, metadata.PackageNotFoundError:
+            return False
+        return requirement.specifier.contains(version, prereleases=True)
+
+    return [dependency for dependency in dependencies if not is_installed(dependency)]
+
+
+def check_python_version(
+    version_spec: str, script_path: str, python_version: str | None = None
+) -> None:
+    """Check if a Python version matches the requirement.
 
     Args:
         version_spec: PEP 440 version specifier (e.g., ">=3.12")
         script_path: Path to script (for error messages)
+        python_version: Version of the interpreter that runs the script (default: this one).
+            A pre-release counts as its release.
 
     Raises:
         DependencyError: If Python version doesn't match requirement
     """
     from packaging import specifiers, version
 
+    current = python_version or sys.version.split(maxsplit=1)[0]
     try:
         spec = specifiers.SpecifierSet(version_spec)
-        python_version = version.Version(sys.version.split()[0])
-
-        if python_version not in spec:
+        # Interpreters built from a checkout report "3.14.0+"
+        if version.Version(current.rstrip("+")).base_version not in spec:
             msg = (
                 f"Script {script_path} requires Python {version_spec}, "
-                f"but current version is {python_version}"
+                f"but current version is {current}"
             )
             raise DependencyError(msg)  # noqa: TRY301
 
