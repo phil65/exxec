@@ -116,6 +116,8 @@ For `pip` this also applies to site-packages, projects installed in editable mod
 pip's own settings; then the packages are not installed, and a warning says why.
 Nothing protects what you run yourself later: if the project contains a virtual environment, add it
 to `deny_write`. This also protects your other environments: uv links their files to one store, too.
+Create such a folder before the first run: `srt` doesn't reliably protect a path that doesn't exist
+yet if several commands run at the same time.
 
 ## Features
 
