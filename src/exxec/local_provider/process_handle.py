@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 
 READ_CHUNK_SIZE = 65536
 LEFTOVER_POLL_INTERVAL = 0.02
+EXIT_POLL_INTERVAL = 0.05
 EOT = b"\x04"
 
 _CTTY_HELPER = """\
@@ -55,6 +56,27 @@ except OSError as error:
 Python ignores SIGPIPE and SIGXFSZ at startup and an ignored signal stays ignored after
 `exec`, so both get their default action back for the target program.
 """
+
+
+async def wait_for_exit(process: asyncio.subprocess.Process) -> int:
+    """Wait for a process to end and return its exit code (negative: a signal).
+
+    On Python 3.14, `process.wait()` also waits for the end of the pipes. That is never
+    seen while output is waiting to be read, or a background child has them open.
+    """
+    if process.returncode is not None:
+        return process.returncode
+    waiting = asyncio.ensure_future(process.wait())
+    try:
+        while process.returncode is None:
+            done, _ = await asyncio.wait({waiting}, timeout=EXIT_POLL_INTERVAL)
+            if done:
+                return waiting.result()
+        # Normally the end of the output follows at once: let its reader have it first
+        await asyncio.wait({waiting}, timeout=EXIT_POLL_INTERVAL)
+        return process.returncode
+    finally:
+        waiting.cancel()
 
 
 class LocalPipeProcessHandle(ProcessHandle):
@@ -151,7 +173,7 @@ class LocalPipeProcessHandle(ProcessHandle):
             await _kill_group_leftovers(self._process.pid, grace=grace, signal=signal)
 
     async def _wait(self) -> int:
-        return normalize_returncode(await self._process.wait())
+        return normalize_returncode(await wait_for_exit(self._process))
 
     async def _has_exited(self) -> bool:
         return self._process.returncode is not None
@@ -162,6 +184,10 @@ class LocalPipeProcessHandle(ProcessHandle):
 
     async def _release(self) -> None:
         await self.close_stdin()
+        # Unread output would keep the pipe open. But a background child may still use it.
+        transport = getattr(self._process, "_transport", None)
+        if transport is not None and not _group_alive(self._process.pid):
+            transport.close()
 
 
 class LocalPtyProcessHandle(ProcessHandle):
