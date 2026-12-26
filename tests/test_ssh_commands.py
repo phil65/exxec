@@ -193,6 +193,35 @@ async def test_time_limit_of_code(env: SshExecutionEnvironment):
     assert (last.error_type, last.exit_code) == ("TimeoutError", 124)
 
 
+@pytest.mark.parametrize("method", ["execute_command", "execute", "stream_code"])
+async def test_lost_connection_is_an_error(
+    env: SshExecutionEnvironment, tmp_path: Path, method: str
+):
+    code = (
+        "import os, time\nprint('before', flush=True)\nopen('running', 'w').close()\n"
+        "time.sleep(5)\nos._exit(0)"
+    )
+    script = "echo before; echo x > running; sleep 5"
+    if method == "stream_code":
+
+        async def last_event() -> ProcessCompletedEvent | ProcessErrorEvent:
+            events = [event async for event in env.stream_code(code)]
+            assert isinstance(events[-1], ProcessCompletedEvent | ProcessErrorEvent)
+            return events[-1]
+
+        call = last_event()
+    else:
+        call = env.execute(code) if method == "execute" else env.execute_command(script)
+    task = asyncio.ensure_future(call)
+    await _wait_for(tmp_path / "work dir" / "running")
+    assert env.connection is not None
+    env.connection.abort()
+    outcome = await task
+    assert not isinstance(outcome, ProcessCompletedEvent)
+    assert (outcome.error, outcome.error_type) == ("SSH connection lost", "ConnectionError")
+    assert outcome.exit_code == 255  # noqa: PLR2004
+
+
 async def test_hosts_without_the_timeout_program(env: SshExecutionEnvironment, tmp_path: Path):
     """MacOS, for example."""
     (tmp_path / "bin").mkdir()
