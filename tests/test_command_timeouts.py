@@ -93,7 +93,8 @@ async def test_exit_code_124_before_the_limit_is_the_commands_own():
 async def test_time_limit_over_ssh(env: SshExecutionEnvironment):  # noqa: F811
     loop = "for i in 1 2 3 4 5 6 7 8; do sleep 1; done"
     result = await env.execute_command(
-        f"trap '' TERM; echo started; {loop}; echo done", timeout=0.2
+        f"trap '' TERM; echo started; {loop}; echo done",
+        timeout=2,  # the shell has to start in this time, which takes a while in the CI
     )
     assert result.error_type == "TimeoutError"
     assert result.exit_code == 124  # noqa: PLR2004
