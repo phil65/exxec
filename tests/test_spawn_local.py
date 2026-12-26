@@ -2,7 +2,11 @@
 
 import asyncio
 import os
+from pathlib import Path
+import subprocess
 import sys
+import textwrap
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -18,8 +22,6 @@ from exxec.pty_manager import PtySize
 
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from exxec.process_handle import ProcessHandle
 
 
@@ -29,6 +31,21 @@ PY = sys.executable
 
 async def read_all(handle: ProcessHandle) -> bytes:
     return b"".join([chunk async for chunk in handle.output()])
+
+
+async def wait_until_ended(pid: int) -> None:
+    """Fail if a process goes on running. It may still wait to be reaped by PID 1 (POSIX)."""
+    async with asyncio.timeout(10):
+        while True:
+            try:
+                os.kill(pid, 0)
+                if sys.platform == "linux":
+                    stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+                    if stat.rpartition(")")[2].split()[0] == "Z":
+                        return
+            except ProcessLookupError, FileNotFoundError:
+                return
+            await asyncio.sleep(0.05)
 
 
 async def read_until(handle: ProcessHandle, marker: bytes, timeout: float = 5.0) -> bytes:
@@ -157,9 +174,7 @@ async def test_pipe_kill_terminates_process_group() -> None:
         output = await read_until(handle, b"\n")
         child_pid = int(output.strip())
         await handle.kill(grace=2)
-    await asyncio.sleep(0.2)
-    with pytest.raises(ProcessLookupError):
-        os.kill(child_pid, 0)
+    await wait_until_ended(child_pid)
 
 
 @posix_only
@@ -174,9 +189,7 @@ async def test_kill_signals_group_after_leader_exited(pty: PtySize | None) -> No
             assert await handle.wait() == 0  # the leader is gone, its child is not
             os.kill(child_pid, 0)
             assert await handle.kill(grace=2) == 0
-    await asyncio.sleep(0.2)
-    with pytest.raises(ProcessLookupError):
-        os.kill(child_pid, 0)
+    await wait_until_ended(child_pid)
 
 
 @posix_only
@@ -380,3 +393,75 @@ async def test_signal_immediately_after_spawn_is_delivered() -> None:
             async with handle:
                 await handle.send_signal("HUP")
                 assert await asyncio.wait_for(handle.wait(), timeout=5) == 129  # noqa: PLR2004
+
+
+@posix_only
+async def test_steady_terminal_output_lets_other_tasks_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    from exxec.local_provider import process_handle
+
+    monkeypatch.setattr(process_handle, "READ_CHUNK_SIZE", 10)
+    chunks = 50
+    reader, writer = os.pipe()  # like a terminal in which everything is there already
+    os.write(writer, b"x" * 10 * chunks)
+    os.close(writer)
+    process = SimpleNamespace(pid=0, returncode=0)
+    handle = process_handle.LocalPtyProcessHandle(process, reader, PtySize())  # type: ignore[arg-type]
+    turns = 0
+
+    async def other() -> None:
+        nonlocal turns
+        while True:
+            turns += 1
+            await asyncio.sleep(0)
+
+    task = asyncio.create_task(other())
+    assert await read_all(handle) == b"x" * 10 * chunks
+    task.cancel()
+    assert turns >= chunks
+    await handle._release()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a subreaper")
+def test_exited_processes_that_nobody_reaps_are_not_waited_for(tmp_path: Path) -> None:
+    """In many containers, PID 1 is a program that doesn't reap orphans."""
+    script = textwrap.dedent(
+        """
+        import asyncio, os
+        from exxec import LocalExecutionEnvironment
+        from exxec.local_provider.provider import _kill_process_groups
+
+        FINISH = "trap 'sleep 0.3; echo > finished; exit' TERM; while :; do sleep 0.05; done"
+
+        async def main():
+            env = LocalExecutionEnvironment()
+            for command in ("sleep 60; true", f"({FINISH}) & sleep 60; true"):
+                async with await env.spawn(command) as handle:
+                    await asyncio.sleep(0.3)
+                    await handle.kill(grace=60)
+            print(os.listdir())
+            await env.execute_command("sleep 60 >&2 2>/dev/null & true", timeout=1)
+            await _kill_process_groups(set(env._process_groups), grace=60)
+            await env.execute_command("true")
+            print(len(env._process_groups))
+
+        asyncio.run(main())
+        """
+    )
+    # Orphans go to this program, which waits only for the one it has started
+    reaper = textwrap.dedent(
+        """
+        import ctypes, subprocess, sys
+        PR_SET_CHILD_SUBREAPER = 36
+        assert ctypes.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
+        sys.exit(subprocess.Popen(sys.argv[1:]).wait())
+        """
+    )
+    result = subprocess.run(
+        [PY, "-c", reaper, PY, "-c", script],
+        stdout=subprocess.PIPE,
+        text=True,
+        timeout=30,
+        check=False,
+        cwd=tmp_path,
+    )
+    assert result.stdout.splitlines() == ["['finished']", "1"]

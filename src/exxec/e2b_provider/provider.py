@@ -160,7 +160,8 @@ class E2bExecutionEnvironment(ExecutionEnvironment):
                     case "javascript" | "typescript":
                         cmd = npm_install_command(self.dependencies)
                 if cmd is not None:
-                    install_result = await _run(self.sandbox, cmd)
+                    # As long as the sandbox lives, not the SDK's 60 s
+                    install_result = await _run(self.sandbox, cmd, timeout=_limit(None))
                     if install_result.exit_code != 0:
                         output = "\n".join(
                             part for part in (install_result.stdout, install_result.stderr) if part

@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 from contextlib import AsyncExitStack
 import posixpath
+import re
 import shlex
 import time
 from typing import TYPE_CHECKING, Any, Protocol, Self
@@ -13,8 +14,6 @@ from exxec.base import ExecutionEnvironment
 from exxec.command_line import (
     TIMEOUT_EXIT_CODE,
     build_remote_command_line,
-    hit_timeout,
-    with_timeout,
 )
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
 from exxec.exceptions import NotInitializedError
@@ -29,6 +28,7 @@ from exxec.parse_output import (
     wrap_command,
 )
 from exxec.process_handle import DEFAULT_KILL_GRACE
+from exxec.ssh_provider.process_handle import CONNECTION_LOST_EXIT_CODE
 
 
 if TYPE_CHECKING:
@@ -44,12 +44,24 @@ if TYPE_CHECKING:
     from exxec.models import Language, ServerInfo
     from exxec.process_handle import ProcessHandle
     from exxec.pty_manager import PtySize
+    from exxec.ssh_provider.sessions import SshSessions
 
 
 logger = get_logger(__name__)
 
 PROCESS_CLEANUP_TIMEOUT = DEFAULT_KILL_GRACE + 2.0
 """Seconds the background processes get to end when the environment closes."""
+
+
+def _interruption(
+    result: SSHCompletedProcess, what: str, limit: float | None
+) -> tuple[str, str, int] | None:
+    """Error, error type and exit code if a command didn't end by itself."""
+    if result.returncode is None:
+        return "SSH connection lost", "ConnectionError", CONNECTION_LOST_EXIT_CODE
+    if result.returncode == TIMEOUT_EXIT_CODE and result.exit_status is None:
+        return f"{what} timed out after {limit} seconds", "TimeoutError", TIMEOUT_EXIT_CODE
+    return None
 
 
 class _AsyncClosable(Protocol):
@@ -91,7 +103,8 @@ class SshExecutionEnvironment(ExecutionEnvironment):
             default_command_timeout: Default timeout for command execution in seconds.
                 If None, commands run without timeout unless explicitly specified.
             language: Programming language to use
-            cwd: Remote working directory (auto-generated if None)
+            cwd: Remote working directory, relative to the home directory or absolute. It is
+                created if needed (temporary directory if None).
             env_vars: Environment variables to set for all executions
             inherit_env: If True, inherit environment variables from os.environ
             **ssh_kwargs: Additional arguments passed to asyncssh.connect()
@@ -114,6 +127,7 @@ class SshExecutionEnvironment(ExecutionEnvironment):
 
         self._connection_cm: _ACMWrapper[SSHClientConnection] | None = None
         self.connection: SSHClientConnection | None = None
+        self._sessions: SshSessions | None = None
         self._remote_work_dir: str | None = None
         self._fs: WrapperFileSystem | None = None
         # The SFTP filesystem uses its own connection; tracked to close it on exit.
@@ -133,6 +147,19 @@ class SshExecutionEnvironment(ExecutionEnvironment):
             raise NotInitializedError("SSH")
         return self.connection
 
+    def _open_sessions(self) -> SshSessions:
+        """Where processes are started: on `connection`, and others if it is full."""
+        import asyncssh
+
+        from exxec.ssh_provider.sessions import SshSessions
+
+        connection = self._ensure_connected()
+        if self._sessions is None:
+            self._sessions = SshSessions(
+                connection, lambda: asyncssh.connect(**self.connect_kwargs)
+            )
+        return self._sessions
+
     def _prepend_env_vars(self, command: str) -> str:
         """Prepend (shell-quoted) environment variable exports to a command line."""
         return build_remote_command_line(command, None, self.get_env() or None)
@@ -146,11 +173,11 @@ class SshExecutionEnvironment(ExecutionEnvironment):
         """
         import asyncssh
 
-        connection = self._ensure_connected()
+        sessions = self._open_sessions()
         command = self._prepend_env_vars(command)
         # Output that isn't valid UTF-8 (binary files, Latin-1 text) must not fail the call,
         # and without input the command reads EOF instead of waiting (`input` wins).
-        return await connection.run(
+        return await sessions.run(
             wrap_command(command), input=input, stdin=asyncssh.DEVNULL, errors="replace"
         )
 
@@ -182,7 +209,7 @@ class SshExecutionEnvironment(ExecutionEnvironment):
         await super().__aenter__()
         # Set up remote working directory
         if self.cwd:
-            self._remote_work_dir = self.cwd
+            self._remote_work_dir = await self._create_work_dir(self.cwd)
         else:
             # Create temporary directory
             result = await self.run("mktemp -d")
@@ -196,12 +223,33 @@ class SshExecutionEnvironment(ExecutionEnvironment):
             stdout = result.stdout.decode() if isinstance(result.stdout, bytes) else result.stdout
             self._remote_work_dir = stdout.strip()
 
-        await self.run(f"mkdir -p {self._work_dir_arg}")
         await self._verify_tools()
         if self.dependencies:  # Install dependencies if specified
             await self._install_dependencies()
         # Create filesystem with proper event loop
         self._fs = await self._create_fs()
+
+    async def _create_work_dir(self, cwd: str) -> str:
+        """Create the working directory if needed and return its absolute path.
+
+        Args:
+            cwd: Directory, relative to the user's home directory; may start with `~`
+
+        Raises:
+            RuntimeError: If it can't be created or entered
+        """
+        home, separator, rest = cwd.partition("/")
+        # `~` and `~user` only mean something to the shell outside of quotes
+        if re.fullmatch(r"~[\w.-]*", home):
+            directory = home + separator + (shlex.quote(rest) if rest else "")
+        else:  # `./`: a name can look like an option, or be found through CDPATH
+            directory = shlex.quote(cwd if cwd.startswith("/") else f"./{cwd}")
+        result = await self.run(f"mkdir -p {directory} && cd {directory} && pwd")
+        if result.returncode != 0:
+            msg = f"Failed to use the remote directory {cwd}: {result.stderr}"
+            raise RuntimeError(msg)
+        # A login shell may print something first
+        return str(result.stdout).splitlines()[-1]
 
     @property
     def _work_dir_arg(self) -> str:
@@ -258,8 +306,11 @@ class SshExecutionEnvironment(ExecutionEnvironment):
                         self._remote_work_dir = None
             finally:
                 cm, self._connection_cm = self._connection_cm, None
+                sessions, self._sessions = self._sessions, None
                 self.connection = None
                 try:
+                    if sessions is not None:
+                        await sessions.close()
                     await cm.__aexit__(exc_type, exc_val, exc_tb)
                 except Exception:
                     logger.warning("Failed to close SSH connection", exc_info=True)
@@ -358,12 +409,12 @@ class SshExecutionEnvironment(ExecutionEnvironment):
         from exxec.command_line import build_spawn_command_line
         from exxec.ssh_provider.process_handle import SshProcessHandle
 
-        connection = self._ensure_connected()
+        sessions = self._open_sessions()
         merged_env = {**self.env_vars, **(env or {})}
         command_line = build_spawn_command_line(
             command, args, cwd or self._remote_work_dir, merged_env or None
         )
-        return await SshProcessHandle.start(connection, command_line, size=pty)
+        return await SshProcessHandle.start(sessions, command_line, size=pty)
 
     async def _verify_tools(self) -> None:
         """Verify that required tools are available on the remote machine."""
@@ -411,6 +462,18 @@ class SshExecutionEnvironment(ExecutionEnvironment):
             raw_out, raw_err = result.stdout, result.stderr
             stdout = raw_out.decode() if isinstance(raw_out, bytes) else (raw_out or "")
             stderr = raw_err.decode() if isinstance(raw_err, bytes) else (raw_err or "")
+            if interrupted := _interruption(result, "Execution", self.default_command_timeout):
+                error, error_type, exit_code = interrupted
+                return ExecutionResult(
+                    result=None,
+                    duration=time.time() - start_time,
+                    success=False,
+                    error=error,
+                    error_type=error_type,
+                    exit_code=exit_code,
+                    stdout=strip_result_line(stdout),
+                    stderr=stderr,
+                )
             execution_result, error_info = parse_output(stdout, result.returncode)
             stdout = strip_result_line(stdout)
             if result.returncode == 0 and error_info is None:
@@ -446,13 +509,22 @@ class SshExecutionEnvironment(ExecutionEnvironment):
     ) -> SSHCompletedProcess:
         """Run a command in the working directory.
 
+        At the limit, or if the call is cancelled, the command ends with all it has started.
+
         Args:
             cmd: Command to run
             timeout: Optional timeout in seconds (None means no timeout)
+
+        Returns:
+            The result. At the limit, `returncode` is 124 and `exit_status` is None.
         """
-        command = with_timeout(cmd, timeout)
+        from exxec.ssh_provider.command import CommandLine, run_command
+
+        sessions = self._open_sessions()
+        command = CommandLine(cmd, timeout)
         work_dir = self._remote_work_dir or "."
-        return await self.run(build_remote_command_line(command, work_dir, None))
+        line = self._prepend_env_vars(build_remote_command_line(command.text, work_dir, None))
+        return await run_command(sessions, wrap_command(line), command)
 
     def _new_script_path(self) -> str:
         """A new script path (no extension): concurrent runs must not share a script."""
@@ -524,20 +596,18 @@ class SshExecutionEnvironment(ExecutionEnvironment):
             stderr = err.decode() if isinstance(err := result.stderr, bytes) else err
             stdout = out.decode() if isinstance(out := result.stdout, bytes) else out
             duration = time.time() - start_time
-            timed_out = hit_timeout(result.returncode, effective_timeout, duration)
-            error: str | None = None
-            if timed_out:
-                error = f"Command timed out after {effective_timeout} seconds"
-            elif not success:
-                error = stderr
-            error_type = "TimeoutError" if timed_out else "RemoteCommandError"
+            error, error_type, exit_code = _interruption(result, "Command", effective_timeout) or (
+                stderr,
+                "RemoteCommandError",
+                result.returncode,
+            )
             return ExecutionResult(
                 result=result.stdout if success else None,
                 duration=duration,
                 success=success,
-                error=error,
+                error=error if not success else None,
                 error_type=error_type if not success else None,
-                exit_code=TIMEOUT_EXIT_CODE if timed_out else result.returncode,
+                exit_code=exit_code,
                 stdout=stdout,
                 stderr=stderr,
             )
@@ -572,16 +642,19 @@ class SshExecutionEnvironment(ExecutionEnvironment):
             if stderr:
                 yield OutputEvent(process_id=process_id, data=stderr, stream="stderr")
 
-            exit_code = result.returncode or 0
-            if exit_code == 0:
-                yield ProcessCompletedEvent(process_id=process_id, exit_code=exit_code)
-            else:
-                yield ProcessErrorEvent(
-                    process_id=process_id,
-                    error=f"Process exited with code {exit_code}",
-                    error_type="ProcessError",
-                    exit_code=exit_code,
-                )
+            if result.returncode == 0:
+                yield ProcessCompletedEvent(process_id=process_id, exit_code=0)
+                return
+            error, error_type, exit_code = _interruption(
+                result, "Process", self.default_command_timeout
+            ) or (
+                f"Process exited with code {result.returncode}",
+                "ProcessError",
+                result.returncode,
+            )
+            yield ProcessErrorEvent(
+                process_id=process_id, error=error, error_type=error_type, exit_code=exit_code
+            )
 
         except Exception as e:  # noqa: BLE001
             yield ProcessErrorEvent.failed(e, process_id=process_id)

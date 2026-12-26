@@ -11,7 +11,7 @@ import time
 from typing import TYPE_CHECKING, Self
 import uuid
 
-from exxec.base import ExecutionEnvironment
+from exxec.base import ExecutionEnvironment, create_in_thread
 from exxec.events import ProcessErrorEvent, ProcessStartedEvent
 from exxec.log import get_logger
 from exxec.models import ExecutionResult
@@ -113,18 +113,31 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
         return posixpath.normpath(posixpath.join(WORKSPACE, self.cwd or ""))
 
     async def _start_container(self, container_class: type[DockerContainer]) -> None:
-        self.host_workdir = tempfile.mkdtemp()  # Create temp dir on host for shared fs
-        self.container = container_class(self.image).with_volume_mapping(
-            self.host_workdir, WORKSPACE, "rw"
-        )
+        host_workdir = tempfile.mkdtemp()  # Create temp dir on host for shared fs
+        self.host_workdir = host_workdir
+        container = container_class(self.image).with_volume_mapping(host_workdir, WORKSPACE, "rw")
         # Add environment variables if specified
         env = self.get_env() or {}
         for key, value in env.items():
-            self.container = self.container.with_env(key, value)
+            container = container.with_env(key, value)
         if self.server_info:
-            self.container = self.container.with_kwargs(network_mode="host")
-        self.container = self.container.with_command(["sh", "-c", "sleep infinity"])
-        await asyncio.to_thread(self.container.start)
+            container = container.with_kwargs(network_mode="host")
+        container = container.with_command(["sh", "-c", "sleep infinity"])
+
+        def start() -> DockerContainer:
+            try:
+                container.start()
+            except BaseException:
+                _remove_container(container)  # it may exist already
+                raise
+            return container
+
+        def remove(container: DockerContainer) -> None:
+            _remove_container(container)
+            # Docker creates the directory again if the container starts without it
+            shutil.rmtree(host_workdir, ignore_errors=True)
+
+        self.container = container = await create_in_thread(start, remove)
 
         # Set up once, before the first command can run (not in the background).
         # Each step on its own: one failing doesn't skip the others.
@@ -140,7 +153,7 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
                 case "javascript" | "typescript":
                     setup_commands.append(["npm", "install", *self.dependencies])
         for argv in setup_commands:
-            result = await asyncio.to_thread(self.container.exec, argv)
+            result = await asyncio.to_thread(container.exec, argv)
             if result.exit_code != 0:
                 output = _decode(result.output)
                 logger.warning("%s failed: %s", shlex.join(argv), output)
@@ -155,19 +168,7 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
         try:
             if container := self.container:  # Cleanup container
                 self.container = None
-
-                def stop() -> None:
-                    # Files the container created in the bind mount belong to its (root)
-                    # user: remove them from inside, so the host directory can go too.
-                    # find, not a glob, which can exceed the argument limit.
-                    with contextlib.suppress(Exception):
-                        container.exec(["find", "/workspace", "-mindepth", "1", "-delete"])
-                    try:
-                        container.stop()
-                    except Exception:
-                        logger.warning("Failed to stop Docker container", exc_info=True)
-
-                await asyncio.shield(asyncio.to_thread(stop))
+                await asyncio.shield(asyncio.to_thread(_remove_container, container))
         finally:
             if host_workdir := self.host_workdir:  # Cleanup host working directory
                 self.host_workdir = None
@@ -433,6 +434,18 @@ class DockerExecutionEnvironment(ExecutionEnvironment):
             self, command, timeout=timeout, process_id=process_id
         ):
             yield event
+
+
+def _remove_container(container: DockerContainer) -> None:
+    # Files the container created in the bind mount belong to its (root) user: remove them
+    # from inside, so the host directory can go too. find, not a glob, which can exceed the
+    # argument limit.
+    with contextlib.suppress(Exception):
+        container.exec(["find", "/workspace", "-mindepth", "1", "-delete"])
+    try:
+        container.stop()
+    except Exception:
+        logger.warning("Failed to stop Docker container", exc_info=True)
 
 
 def _decode(data: bytes | None) -> str:

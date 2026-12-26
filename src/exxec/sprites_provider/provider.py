@@ -1,10 +1,12 @@
 """Sprites execution environment that runs code in Fly.io cloud VMs."""
 
 import asyncio
+import contextlib
 import time
 from typing import TYPE_CHECKING, Any, Self
+import uuid
 
-from exxec.base import ExecutionEnvironment
+from exxec.base import ExecutionEnvironment, create_in_thread
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
 from exxec.exceptions import NotInitializedError
 from exxec.log import get_logger
@@ -144,37 +146,41 @@ class SpritesExecutionEnvironment(ExecutionEnvironment):
         await super().__aenter__()
         async with self._cleanup_on_error():
             self._resolved_token = self.token or os.environ.get("SPRITES_TOKEN", "")
-            self.sprites_client = SpritesClient(
+            client = SpritesClient(
                 token=self._resolved_token,
                 base_url=self.base_url,
                 timeout=self.timeout,
             )
-
             config = SpriteConfig(
                 ram_mb=self.ram_mb,
                 cpus=self.cpus,
                 region=self.region,
                 storage_gb=self.storage_gb,
             )
+            has_name = bool(self.name)
+            name = self.name = self.name or f"exxec-{uuid.uuid4().hex[:8]}"
 
-            if self.name:
-                # Try to connect to existing sprite, create if not found
+            def connect() -> tuple[Sprite, bool]:
+                """Get the sprite, and whether it's a new one."""
                 try:
-                    self.sprite = await _run_in_thread(self.sprites_client.get_sprite, self.name)
-                except Exception:  # noqa: BLE001
-                    self.sprite = await _run_in_thread(
-                        self.sprites_client.create_sprite, self.name, config
-                    )
-                    self._auto_created = True
-            else:
-                # Auto-generate name and create
-                import uuid
+                    if has_name:  # Try to connect to existing sprite, create if not found
+                        with contextlib.suppress(Exception):
+                            return client.get_sprite(name), False
+                    return client.create_sprite(name, config), True
+                except BaseException:
+                    client.close()
+                    raise
 
-                self.name = f"exxec-{uuid.uuid4().hex[:8]}"
-                self.sprite = await _run_in_thread(
-                    self.sprites_client.create_sprite, self.name, config
-                )
-                self._auto_created = True
+            def disconnect(connected: tuple[Sprite, bool]) -> None:
+                sprite, is_new = connected
+                try:
+                    if is_new and not self.keep_alive:
+                        sprite.delete()
+                finally:
+                    client.close()
+
+            self.sprite, self._auto_created = await create_in_thread(connect, disconnect)
+            self.sprites_client = client
 
             # Install dependencies if specified
             if self.dependencies:

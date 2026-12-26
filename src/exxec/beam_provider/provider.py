@@ -5,7 +5,7 @@ import contextlib
 import time
 from typing import TYPE_CHECKING, Any, Self
 
-from exxec.base import ExecutionEnvironment
+from exxec.base import ExecutionEnvironment, create_in_thread
 from exxec.beam_provider.helpers import get_image
 from exxec.command_line import KILL_AFTER, TIMEOUT_EXIT_CODE, hit_timeout, with_timeout
 from exxec.events import (
@@ -115,14 +115,17 @@ class BeamExecutionEnvironment(ExecutionEnvironment):
 
         await super().__aenter__()
         async with self._cleanup_on_error():
-            image = get_image(self.language, self.dependencies)
-            sandbox = Sandbox(
-                cpu=self.cpu,
-                memory=self.memory,
-                image=image,
-                keep_warm_seconds=self.keep_warm_seconds,
-            )
-            self.instance = sandbox.create()
+
+            def create() -> SandboxInstance:  # also builds the image, which can take minutes
+                sandbox = Sandbox(
+                    cpu=self.cpu,
+                    memory=self.memory,
+                    image=get_image(self.language, self.dependencies),
+                    keep_warm_seconds=self.keep_warm_seconds,
+                )
+                return sandbox.create()
+
+            self.instance = await create_in_thread(create, lambda instance: instance.terminate())
             self.validate_instance()
         return self
 
@@ -144,7 +147,7 @@ class BeamExecutionEnvironment(ExecutionEnvironment):
             instance, self.instance = self.instance, None
             if not getattr(instance, "terminated", False):
                 try:
-                    instance.terminate()
+                    await asyncio.to_thread(instance.terminate)
                 except Exception:
                     logger.warning("Failed to terminate Beam sandbox", exc_info=True)
 
@@ -266,7 +269,9 @@ class BeamExecutionEnvironment(ExecutionEnvironment):
                 if effective_timeout is None
                 else effective_timeout + KILL_AFTER + _WAIT_MARGIN,
             )
-            output = "\n".join(line.rstrip("\n\r") for line in process.logs)
+            output = await asyncio.to_thread(
+                lambda: "\n".join(line.rstrip("\n\r") for line in process.logs)
+            )
             if hit_timeout(exit_code, effective_timeout, time.time() - start_time):
                 return ExecutionResult(
                     result=None,

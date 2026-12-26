@@ -5,13 +5,14 @@ import asyncio
 import contextlib
 import os
 import re
+import threading
 from typing import TYPE_CHECKING, ClassVar, Literal, Self
 
 from exxec.log import get_logger
 
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator, Callable
     from contextlib import AbstractAsyncContextManager
     from types import TracebackType
     from typing import Any
@@ -28,6 +29,47 @@ if TYPE_CHECKING:
 
 
 logger = get_logger(__name__)
+
+
+async def create_in_thread[T](create: Callable[[], T], remove: Callable[[T], object]) -> T:
+    """Create something with a blocking call, in a thread.
+
+    A thread can't be stopped: if the call is cancelled meanwhile, what comes out of it is
+    removed as soon as it is there.
+
+    Args:
+        create: Creates it
+        remove: Removes it again (blocking, runs in a thread)
+    """
+    lock = threading.Lock()
+    cancelled = False
+    results: list[T] = []
+
+    def run() -> None:
+        result = create()
+        with lock:
+            results.append(result)
+            if not cancelled:
+                return
+        discard(result)
+
+    def discard(result: T) -> None:
+        try:
+            remove(result)
+        except Exception:
+            logger.warning("Cleanup after a cancelled start failed", exc_info=True)
+
+    try:
+        await asyncio.to_thread(run)
+    except asyncio.CancelledError:
+        with lock:
+            cancelled = True
+        if results:  # it was done, but didn't get here any more
+            await asyncio.shield(asyncio.to_thread(discard, results[0]))
+        raise
+    return results[0]
+
+
 # Strong references for shielded rollback tasks so a second cancellation cannot GC them mid-run.
 _cleanups: set[asyncio.Task[None]] = set()
 OSType = Literal["Windows", "Darwin", "Linux"]

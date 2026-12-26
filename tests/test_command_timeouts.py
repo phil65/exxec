@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     ("exit_code", "timeout", "duration", "expected"),
     [
         (124, 1, 1.1, True),
+        (124, 60, 1.1, False),  # what the command ended with
         (137, 1, 3.1, True),  # killed after it ignored TERM
         (-9, 1, 3.1, True),  # the same, reported as a signal
         (137, 60, 3.1, False),  # killed by something else
@@ -77,10 +78,12 @@ async def test_time_limit_ends_a_command_that_ignores_term():
 
 
 @posix_only
-async def test_exit_code_124_without_a_limit_is_the_commands_own():
+async def test_exit_code_124_before_the_limit_is_the_commands_own():
     vercel, microsandbox = _environments()
     for environment in (vercel, microsandbox):
-        assert (await environment.execute_command("exit 124")).error_type == "CommandError"
+        for timeout in (None, 60):
+            result = await environment.execute_command("exit 124", timeout=timeout)
+            assert (result.error_type, result.exit_code) == ("CommandError", 124)
     last = [event async for event in vercel.stream_command("exit 124")][-1]
     assert (last.error_type, last.exit_code) == ("CommandError", 124)
 

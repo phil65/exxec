@@ -90,7 +90,7 @@ async def _kill_process_group(
 
 
 async def _end_process_group(process: asyncio.subprocess.Process, grace: float) -> None:
-    from exxec.local_provider.process_handle import _kill_tree_windows
+    from exxec.local_provider.process_handle import _kill_tree_windows, wait_for_exit
 
     if sys.platform == "win32":
         if process.returncode is None:
@@ -102,7 +102,7 @@ async def _end_process_group(process: asyncio.subprocess.Process, grace: float) 
     if process.returncode is None:
         with contextlib.suppress(ProcessLookupError):
             process.kill()
-    await process.wait()
+    await wait_for_exit(process)
 
 
 async def _kill_process_groups(pgids: set[int], grace: float) -> None:
@@ -686,6 +686,8 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
         self, code: str, process_id: str
     ) -> AsyncIterator[ExecutionEvent]:
         """Execute code in subprocess and stream events."""
+        from exxec.local_provider.process_handle import wait_for_exit
+
         try:
             process, stdin_data = await self._start_code_process(code, stderr="stdout")
         except Exception as e:  # noqa: BLE001
@@ -714,7 +716,7 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
                         yield OutputEvent(process_id=process_id, data=data, stream="combined")
                     if not raw:
                         break
-                exit_code = await asyncio.wait_for(process.wait(), left())
+                exit_code = await asyncio.wait_for(wait_for_exit(process), left())
             except TimeoutError:
                 await _kill_process_group(process)
                 yield ProcessErrorEvent(

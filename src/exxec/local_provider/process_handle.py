@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 
 READ_CHUNK_SIZE = 65536
 LEFTOVER_POLL_INTERVAL = 0.02
+EXIT_POLL_INTERVAL = 0.05
 EOT = b"\x04"
 
 _CTTY_HELPER = """\
@@ -55,6 +56,27 @@ except OSError as error:
 Python ignores SIGPIPE and SIGXFSZ at startup and an ignored signal stays ignored after
 `exec`, so both get their default action back for the target program.
 """
+
+
+async def wait_for_exit(process: asyncio.subprocess.Process) -> int:
+    """Wait for a process to end and return its exit code (negative: a signal).
+
+    On Python 3.14, `process.wait()` also waits for the end of the pipes. That is never
+    seen while output is waiting to be read, or a background child has them open.
+    """
+    if process.returncode is not None:
+        return process.returncode
+    waiting = asyncio.ensure_future(process.wait())
+    try:
+        while process.returncode is None:
+            done, _ = await asyncio.wait({waiting}, timeout=EXIT_POLL_INTERVAL)
+            if done:
+                return waiting.result()
+        # Normally the end of the output follows at once: let its reader have it first
+        await asyncio.wait({waiting}, timeout=EXIT_POLL_INTERVAL)
+        return process.returncode
+    finally:
+        waiting.cancel()
 
 
 class LocalPipeProcessHandle(ProcessHandle):
@@ -151,7 +173,7 @@ class LocalPipeProcessHandle(ProcessHandle):
             await _kill_group_leftovers(self._process.pid, grace=grace, signal=signal)
 
     async def _wait(self) -> int:
-        return normalize_returncode(await self._process.wait())
+        return normalize_returncode(await wait_for_exit(self._process))
 
     async def _has_exited(self) -> bool:
         return self._process.returncode is not None
@@ -162,6 +184,10 @@ class LocalPipeProcessHandle(ProcessHandle):
 
     async def _release(self) -> None:
         await self.close_stdin()
+        # Unread output would keep the pipe open. But a background child may still use it.
+        transport = getattr(self._process, "_transport", None)
+        if transport is not None and not _group_alive(self._process.pid):
+            transport.close()
 
 
 class LocalPtyProcessHandle(ProcessHandle):
@@ -279,6 +305,8 @@ class LocalPtyProcessHandle(ProcessHandle):
             if not chunk:
                 return
             yield chunk
+            # With steady output there is always something to read: let others run, too
+            await asyncio.sleep(0)
 
     async def write(self, data: bytes) -> None:
         async with self._write_lock:
@@ -396,16 +424,58 @@ def _signal_group(pid: int, signum: int) -> None:
             os.kill(pid, signum)
 
 
+_running_members: dict[int, int] = {}
+"""A running process of each group last looked at: saves looking at all processes again."""
+
+
 def _group_alive(pgid: int) -> bool:
+    """Whether a process group has members that are running."""
     if sys.platform == "win32":
         return False
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
+        _running_members.pop(pgid, None)
         return False
     except PermissionError:  # macOS: only unreaped zombies left
         return False
-    return True
+    return sys.platform != "linux" or not _all_exited(pgid)
+
+
+def _all_exited(pgid: int) -> bool:
+    """Whether all members of a group have exited and only wait to be reaped (Linux).
+
+    That is up to PID 1 once their parent is gone. In a container it is often a program
+    that doesn't do it. False without any members, too: then `/proc` doesn't show them.
+    """
+    if (pid := _running_members.pop(pgid, None)) is not None and _has_exited(pid, pgid) is False:
+        _running_members[pgid] = pid
+        return False
+    found = False
+    for folder in Path("/proc").iterdir():
+        if not folder.name.isdecimal():
+            continue
+        match _has_exited(int(folder.name), pgid):
+            case True:
+                found = True
+            case False:
+                _running_members[pgid] = int(folder.name)
+                return False
+    return found
+
+
+def _has_exited(pid: int, pgid: int) -> bool | None:
+    """Whether a member of a group has exited, None if the process is no member (Linux)."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_bytes()
+    except OSError:
+        return None
+    # pid (name) state ppid pgrp ...: the name can contain anything, also spaces and brackets
+    fields = stat.rpartition(b")")[2].split()
+    if int(fields[2]) != pgid:
+        return None
+    # A process whose first thread has ended is shown as a zombie while others are running
+    return fields[0] in (b"Z", b"X") and int(fields[17]) <= 1
 
 
 async def _kill_group_leftovers(pgid: int, *, grace: float, signal: SignalName) -> None:

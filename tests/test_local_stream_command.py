@@ -9,6 +9,7 @@ import pytest
 
 from exxec import LocalExecutionEnvironment
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent
+from tests.test_spawn_local import wait_until_ended
 
 
 if TYPE_CHECKING:
@@ -58,9 +59,7 @@ async def test_timeout_is_total_and_kills_children() -> None:
     assert events[-1].error_type == "TimeoutError"
     output = "".join(e.data for e in events if isinstance(e, OutputEvent))
     child_pid = int(output.splitlines()[0])
-    await asyncio.sleep(0.2)
-    with pytest.raises(ProcessLookupError):
-        os.kill(child_pid, 0)
+    await wait_until_ended(child_pid)
 
 
 @posix_only
@@ -74,9 +73,7 @@ async def test_closing_stream_kills_process() -> None:
                 break
         await stream.aclose()  # type: ignore[attr-defined]
     assert pid is not None
-    await asyncio.sleep(0.2)
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+    await wait_until_ended(pid)
 
 
 @posix_only
@@ -117,6 +114,44 @@ async def test_slow_consumer_does_not_hit_timeout_in_consumer_code() -> None:
             await asyncio.sleep(0.05)  # consumer work must never be cancelled by the timeout
             events.append(event)
     assert isinstance(events[-1], ProcessCompletedEvent)
+
+
+PRINTS_FOREVER = f'"{PY}" -c "while True: print(\'x\' * 1000)"'
+
+
+async def test_time_limit_with_more_output_than_the_consumer_reads() -> None:
+    async with LocalExecutionEnvironment() as env, asyncio.timeout(20):
+        events = []
+        async for event in env.stream_command(PRINTS_FOREVER, timeout=1):
+            await asyncio.sleep(0.001)
+            events = [event]
+    assert isinstance(events[0], ProcessErrorEvent)
+    assert events[0].error_type == "TimeoutError"
+
+
+async def test_processes_end_with_unread_output() -> None:
+    async with LocalExecutionEnvironment() as env, asyncio.timeout(20):
+        async with await env.spawn(PRINTS_FOREVER) as handle:
+            async for _ in handle.output():
+                break
+            await asyncio.sleep(0.3)  # until asyncio stops to read
+            assert await handle.kill() != 0
+        # Exits by itself, before the end of the output is seen
+        async with await env.spawn(PY, ["-c", "print('x' * 200_000)"]) as handle:
+            await asyncio.sleep(0.3)
+        assert await handle.wait() is not None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell")
+async def test_wait_does_not_wait_for_background_children(tmp_path: Path) -> None:
+    """They stay, also if they still print something."""
+    script = f"(sleep 0.5; echo x; echo x > '{tmp_path}/done') & exit 3"
+    async with LocalExecutionEnvironment() as env, asyncio.timeout(20):
+        async with await env.spawn(script) as handle:
+            assert await handle.wait() == 3  # noqa: PLR2004
+        assert not (tmp_path / "done").exists()
+        while not (tmp_path / "done").exists():
+            await asyncio.sleep(0.01)
 
 
 def _alive(pid: int) -> bool:

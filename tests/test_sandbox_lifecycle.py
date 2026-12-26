@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import logging
 import shlex
+import threading
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -24,6 +25,7 @@ from exxec import (
     SshExecutionEnvironment,
     VercelExecutionEnvironment,
 )
+from exxec.base import create_in_thread
 
 
 if TYPE_CHECKING:
@@ -496,6 +498,32 @@ async def test_beam_aenter_invalid_instance_terminates(monkeypatch):
     assert env.sandbox_id is None
 
 
+async def test_beam_does_not_block_the_event_loop(monkeypatch):
+    """Creating a sandbox builds the image first, which can take minutes."""
+    beam = pytest.importorskip("beam")
+    calls: list[str] = []
+    loop_thread = threading.get_ident()
+
+    def call(name: str) -> None:
+        assert threading.get_ident() != loop_thread
+        calls.append(name)
+
+    class FakeSandbox:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        def create(self) -> Any:
+            call("create")
+            return SimpleNamespace(
+                container_id="1", ok=True, terminated=False, terminate=lambda: call("terminate")
+            )
+
+    monkeypatch.setattr(beam, "Sandbox", FakeSandbox)
+    async with BeamExecutionEnvironment():
+        assert calls == ["create"]
+    assert calls == ["create", "terminate"]
+
+
 async def test_sprites_aenter_failure_deletes_sprite_and_closes_client(monkeypatch):
     sprites = pytest.importorskip("sprites")
     calls: list[str] = []
@@ -529,6 +557,65 @@ async def test_sprites_aenter_failure_deletes_sprite_and_closes_client(monkeypat
         await env.__aenter__()
     assert calls == ["create", "delete", "close"]
     assert env.sandbox_id is None
+
+
+@pytest.mark.parametrize("name", [None, "mine"])
+async def test_sprite_of_a_cancelled_start_is_deleted(monkeypatch, name: str | None):
+    """Creating it can't be interrupted. It would exist until somebody deletes it."""
+    sprites = pytest.importorskip("sprites")
+    calls: list[str] = []
+    creating, created, closed = threading.Event(), threading.Event(), threading.Event()
+
+    class FakeClient:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        def get_sprite(self, _name: str) -> Any:
+            raise RuntimeError("not found")
+
+        def create_sprite(self, name: str, _config: Any) -> Any:
+            creating.set()
+            assert created.wait(20)
+            calls.append("create")
+            return SimpleNamespace(name=name, delete=lambda: calls.append("delete"))
+
+        def close(self) -> None:
+            calls.append("close")
+            closed.set()
+
+    monkeypatch.setattr(sprites, "SpritesClient", FakeClient)
+    env = SpritesExecutionEnvironment(name=name)
+    entering = asyncio.create_task(env.__aenter__())
+    assert await asyncio.to_thread(creating.wait, 20)
+    entering.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await entering
+    created.set()
+    assert await asyncio.to_thread(closed.wait, 20)
+    assert calls == ["create", "delete", "close"]
+
+
+async def test_created_at_the_moment_of_the_cancellation():
+    """The thread is done already, but the result hasn't arrived yet."""
+    removed: list[str] = []
+    go, done = threading.Event(), threading.Event()
+
+    def create() -> str:
+        assert go.wait(20)
+        done.set()
+        return "it"
+
+    creating = asyncio.create_task(create_in_thread(create, removed.append))
+    await asyncio.sleep(0)
+    go.set()
+    assert done.wait(20)  # blocks the event loop
+    creating.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await creating
+    async with asyncio.timeout(20):
+        while not removed:
+            await asyncio.sleep(0.01)
+    assert removed == ["it"]
 
 
 async def test_pyodide_aenter_cancellation_kills_process_and_exits_lifespan(monkeypatch):

@@ -119,8 +119,6 @@ def hit_timeout(exit_code: int | None, timeout: float | None, duration: float) -
     """
     if timeout is None:
         return False
-    if exit_code == TIMEOUT_EXIT_CODE:
-        return True
     # `timeout` kills itself along with the command: 137 from a shell, -9 otherwise. The
-    # same code can come from the command or the system (out of memory), but earlier.
-    return exit_code in (128 + 9, -9) and duration >= timeout
+    # same codes can come from the command or the system (out of memory), but earlier.
+    return exit_code in (TIMEOUT_EXIT_CODE, 128 + 9, -9) and duration >= timeout

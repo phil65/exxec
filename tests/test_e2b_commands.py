@@ -104,6 +104,26 @@ async def test_no_timeout_means_no_limit():
     assert [kwargs["timeout"] for _, kwargs in sandbox.commands.calls] == [0, 0, 0]
 
 
+async def test_installing_dependencies_has_no_limit(monkeypatch: pytest.MonkeyPatch):
+    import e2b
+
+    class NewSandbox(FakeSandbox):
+        @classmethod
+        async def create(cls, **_kwargs: Any) -> NewSandbox:
+            return cls()
+
+        async def kill(self) -> None:
+            pass
+
+    monkeypatch.setattr(e2b, "AsyncSandbox", NewSandbox)
+    for language in ("python", "javascript"):
+        async with E2bExecutionEnvironment(dependencies=["big"], language=language) as env:
+            assert isinstance(env.sandbox, FakeSandbox)
+            [(command, kwargs)] = env.sandbox.commands.calls
+        assert "install" in command
+        assert kwargs["timeout"] == 0
+
+
 async def test_fractional_timeout_is_not_rounded_to_unlimited():
     sandbox = FakeSandbox()
     env = make_env(sandbox)
