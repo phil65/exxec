@@ -498,6 +498,32 @@ async def test_beam_aenter_invalid_instance_terminates(monkeypatch):
     assert env.sandbox_id is None
 
 
+async def test_beam_does_not_block_the_event_loop(monkeypatch):
+    """Creating a sandbox builds the image first, which can take minutes."""
+    beam = pytest.importorskip("beam")
+    calls: list[str] = []
+    loop_thread = threading.get_ident()
+
+    def call(name: str) -> None:
+        assert threading.get_ident() != loop_thread
+        calls.append(name)
+
+    class FakeSandbox:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        def create(self) -> Any:
+            call("create")
+            return SimpleNamespace(
+                container_id="1", ok=True, terminated=False, terminate=lambda: call("terminate")
+            )
+
+    monkeypatch.setattr(beam, "Sandbox", FakeSandbox)
+    async with BeamExecutionEnvironment():
+        assert calls == ["create"]
+    assert calls == ["create", "terminate"]
+
+
 async def test_sprites_aenter_failure_deletes_sprite_and_closes_client(monkeypatch):
     sprites = pytest.importorskip("sprites")
     calls: list[str] = []
