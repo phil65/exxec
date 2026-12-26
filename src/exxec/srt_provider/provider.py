@@ -251,6 +251,9 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
     def _pip_env(self) -> dict[str, str]:
         env, left_out = host_programs.pip_env(os.environ, self._writable_area)
         logger.debug("Not passed to pip: %s", ", ".join(left_out))
+        # pip builds packages in the temp directory, where other sandboxes may be able to
+        # write at the same time (`allow_write=[".", "/tmp"]`), but none in this folder.
+        env["TMPDIR"] = str(self._settings_file.parent)
         return env if self._user_site else {**env, "PYTHONNOUSERSITE": "1"}
 
     def _create_settings_file(self) -> Path:

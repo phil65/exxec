@@ -110,10 +110,12 @@ so directories of `PATH` that the sandbox may write to are left out for them, an
 environment variables they are known to need (your code gets all of them). If one is only found there,
 loads modules from there (an `srt` installed in the project needs all of `node_modules` in
 `deny_write`), or is the shim of a version manager like asdf, entering the environment raises
-`RuntimeError`. For `pip` this also applies to site-packages, projects installed in editable mode,
-local packages and pip's own settings; then the packages are not installed, and a warning says why.
+`RuntimeError`. That is also the case if the project's `node_modules` share files with it, which
+pnpm and bun link to one store: install `srt` with npm, or add `node_modules` to `deny_write`.
+For `pip` this also applies to site-packages, projects installed in editable mode, local packages and
+pip's own settings; then the packages are not installed, and a warning says why.
 Nothing protects what you run yourself later: if the project contains a virtual environment, add it
-to `deny_write`.
+to `deny_write`. This also protects your other environments: uv links their files to one store, too.
 
 ## Features
 

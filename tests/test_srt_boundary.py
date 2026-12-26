@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 import pytest
 
@@ -571,6 +572,23 @@ def test_settings_and_cache_of_pip(dirs, monkeypatch, tmp_path):
     (home / ".config" / "pip" / "pip.conf").write_text("[global]\nindex-url = https://x\n")
     with pytest.raises(RuntimeError, match=r"can change .*pip\.conf"):
         env._pip_env()
+
+
+@needs_srt
+async def test_packages_are_built_where_no_sandbox_can_write(dirs, monkeypatch, tmp_path):
+    _host, project = dirs
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    config = SandboxConfig(allow_write=[".", str(temp)], allow_all_unix_sockets=True)
+    env = SRTExecutionEnvironment(config, cwd=str(project))
+    folder = Path(env._pip_env()["TMPDIR"])
+    assert folder.is_relative_to(temp)
+    # Neither its own code nor that of another environment
+    for environment in (env, SRTExecutionEnvironment(config, cwd=str(project))):
+        async with environment:
+            assert (await environment.execute_command(f"echo > {temp}/x")).success
+            assert not (await environment.execute_command(f"echo > {folder}/x")).success
 
 
 def test_places_that_the_configuration_of_pip_names(dirs, monkeypatch, tmp_path):
