@@ -560,7 +560,7 @@ def test_settings_and_cache_of_pip(dirs, monkeypatch, tmp_path):
     assert not {*left_out, "PIP_NO_CACHE_DIR"} & pip.keys()
     for value in ("wheels", "./wheels", f"https://example.com file://{project}/wheels"):
         monkeypatch.setenv("PIP_FIND_LINKS", value)
-        with pytest.raises(RuntimeError, match="can change PIP_FIND_LINKS"):
+        with pytest.raises(RuntimeError, match="can change what PIP_FIND_LINKS names"):
             env._pip_env()
     monkeypatch.delenv("PIP_FIND_LINKS")
 
@@ -571,6 +571,26 @@ def test_settings_and_cache_of_pip(dirs, monkeypatch, tmp_path):
     (home / ".config" / "pip" / "pip.conf").write_text("[global]\nindex-url = https://x\n")
     with pytest.raises(RuntimeError, match=r"can change .*pip\.conf"):
         env._pip_env()
+
+
+def test_places_that_the_configuration_of_pip_names(dirs, monkeypatch, tmp_path):
+    host, project = dirs
+    config = tmp_path / "home" / ".config" / "pip" / "pip.conf"
+    config.parent.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    for name in [name for name in os.environ if name.startswith(("PIP_", "XDG_"))]:
+        monkeypatch.delenv(name)
+    subprocess.run([sys.executable, "-m", "venv", str(tmp_path / "venv")], check=True)
+    python = str(tmp_path / "venv" / "bin" / "python")
+    env = SRTExecutionEnvironment(cwd=str(project), executable=python, dependencies=["x"])
+    index = "[global]\nindex-url = https://user:pw@example.com/simple\n"
+    for lines in ("", f"find-links = {host}\n", f"[install]\ntarget = {project}/lib\n"):
+        config.write_text(index + lines)
+        assert env._pip_command()[0] == python
+    for lines in (f"find-links =\n  {host}\n  {project}/wheels\n", f"constraint = {project}/c\n"):
+        config.write_text(index + lines)
+        with pytest.raises(RuntimeError, match=r"configuration names: global\.(find|constr)"):
+            env._pip_command()
 
 
 def test_local_packages_that_the_sandbox_can_write_are_not_installed(dirs, monkeypatch):

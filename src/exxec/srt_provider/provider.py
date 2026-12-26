@@ -244,7 +244,9 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         python = shutil.which(self.executable) or self.executable
         is_own = Path(python).absolute().is_relative_to(sys.prefix)
         self._user_site = host_programs.check_python(python, area, self._pip_env(), trusted=is_own)
-        return [python, "-c", _PIP_CODE]
+        pip = [python, "-c", _PIP_CODE]
+        host_programs.check_pip_config(pip, self._pip_env(), area)
+        return pip
 
     def _pip_env(self) -> dict[str, str]:
         env, left_out = host_programs.pip_env(os.environ, self._writable_area)

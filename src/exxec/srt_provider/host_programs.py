@@ -4,6 +4,8 @@ Nothing of that may come from a place that sandboxed code can write to: neither 
 programs, nor the folders they load modules from, nor files that variables name.
 """
 
+import ast
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -142,7 +144,10 @@ def pip_env(env: Mapping[str, str], area: WritableArea) -> tuple[dict[str, str],
         if not names_writable(value, area, any_name=is_setting):
             continue
         if is_setting:
-            msg = f"pip runs outside the sandbox, but code in the sandbox can change {name}={value}"
+            msg = (
+                "pip runs outside the sandbox, but code in the sandbox can change what "
+                f"{name} names"
+            )
             raise RuntimeError(msg)
         del result[name]
     result |= _search_paths(env, area)
@@ -356,6 +361,34 @@ def check_python(python: str, area: WritableArea, env: Mapping[str, str], *, tru
         )
         raise RuntimeError(msg)
     return not any(area.reaches(directory) for directory in user)
+
+
+def check_pip_config(pip: Sequence[str], env: Mapping[str, str], area: WritableArea) -> None:
+    """Check that no configuration file of pip names something that the sandbox may write to.
+
+    Args:
+        pip: Program and arguments that start pip
+        env: Variables that pip gets (settings in them are checked by `pip_env()`)
+        area: What the sandbox may write to
+
+    Raises:
+        RuntimeError: If one does, for example with `find-links`
+    """
+    argv = [*pip, "config", "list"]
+    config = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30, check=False)
+    for line in config.stdout.splitlines():  # global.find-links='/a\n/b'
+        name, separator, value = line.partition("=")
+        variable = f"PIP_{name.rpartition('.')[2].replace('-', '_').upper()}"
+        if not separator or name.startswith(":env:") or variable in _PIP_TARGETS:
+            continue
+        with contextlib.suppress(ValueError, SyntaxError):
+            value = str(ast.literal_eval(value))
+        if names_writable(value, area):
+            msg = (
+                "pip runs outside the sandbox, but code in the sandbox can change what its "
+                f"configuration names: {name}"
+            )
+            raise RuntimeError(msg)
 
 
 def _pip_files(directories: Sequence[str]) -> Iterator[Path]:
