@@ -103,3 +103,17 @@ async def test_links_within_the_directory_work(
     for directory, files in (("back", 3), ("copied", 2)):
         assert (shared / directory / "inner.txt").read_text() == "inside"
         assert len(contents(shared / directory)) == files
+
+
+def test_extended_windows_paths(
+    fs: SharedDirFileSystem, monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    """What `realpath()` returns for a path that is created meanwhile."""
+    root = fs._real_root
+    monkeypatch.setattr("os.path.realpath", lambda path: f"\\\\?\\{path}")
+    fs._check(root)
+    fs._check(f"{root}{os.sep}new")
+    with pytest.raises(PermissionError):
+        fs._check(f"{root}-other")
+    fs._real_root = r"\\server\share"
+    fs._check(r"UNC\server\share")

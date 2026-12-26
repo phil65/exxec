@@ -13,6 +13,17 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 
+def _real(path: str) -> str:
+    r"""Return the path with symlinks followed, without the `\\?\` of extended Windows paths.
+
+    `realpath()` leaves it out on Windows, but not if the path is created at the same moment.
+    """
+    real = os.path.realpath(path)
+    if real.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + real[8:]
+    return real.removeprefix("\\\\?\\")
+
+
 class _CheckedFileSystem(DirFileSystem):
     """Runs operations on many files with a check of every single path.
 
@@ -65,11 +76,11 @@ class SharedDirFileSystem(DirFileSystem):
     def __init__(self, path: str, fs: Any, mount: str | None = None, **kwargs: Any) -> None:
         super().__init__(path=path, fs=fs, **kwargs)
         self._mount = mount
-        self._real_root = os.path.realpath(self.path)
+        self._real_root = _real(self.path)
         self._checked = _CheckedFileSystem(fs, self._check)
 
     def _check(self, path: str) -> None:
-        real = os.path.realpath(path)
+        real = _real(path)
         if real != self._real_root and not real.startswith(self._real_root + os.sep):
             msg = f"{path!r} leads outside the shared directory (symlink to {real!r})"
             raise PermissionError(msg)
