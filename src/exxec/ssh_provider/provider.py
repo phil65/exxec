@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 from contextlib import AsyncExitStack
 import posixpath
+import re
 import shlex
 import time
 from typing import TYPE_CHECKING, Any, Protocol, Self
@@ -101,7 +102,8 @@ class SshExecutionEnvironment(ExecutionEnvironment):
             default_command_timeout: Default timeout for command execution in seconds.
                 If None, commands run without timeout unless explicitly specified.
             language: Programming language to use
-            cwd: Remote working directory (auto-generated if None)
+            cwd: Remote working directory, relative to the home directory or absolute. It is
+                created if needed (temporary directory if None).
             env_vars: Environment variables to set for all executions
             inherit_env: If True, inherit environment variables from os.environ
             **ssh_kwargs: Additional arguments passed to asyncssh.connect()
@@ -192,7 +194,7 @@ class SshExecutionEnvironment(ExecutionEnvironment):
         await super().__aenter__()
         # Set up remote working directory
         if self.cwd:
-            self._remote_work_dir = self.cwd
+            self._remote_work_dir = await self._create_work_dir(self.cwd)
         else:
             # Create temporary directory
             result = await self.run("mktemp -d")
@@ -206,12 +208,33 @@ class SshExecutionEnvironment(ExecutionEnvironment):
             stdout = result.stdout.decode() if isinstance(result.stdout, bytes) else result.stdout
             self._remote_work_dir = stdout.strip()
 
-        await self.run(f"mkdir -p {self._work_dir_arg}")
         await self._verify_tools()
         if self.dependencies:  # Install dependencies if specified
             await self._install_dependencies()
         # Create filesystem with proper event loop
         self._fs = await self._create_fs()
+
+    async def _create_work_dir(self, cwd: str) -> str:
+        """Create the working directory if needed and return its absolute path.
+
+        Args:
+            cwd: Directory, relative to the user's home directory; may start with `~`
+
+        Raises:
+            RuntimeError: If it can't be created or entered
+        """
+        home, separator, rest = cwd.partition("/")
+        # `~` and `~user` only mean something to the shell outside of quotes
+        if re.fullmatch(r"~[\w.-]*", home):
+            directory = home + separator + (shlex.quote(rest) if rest else "")
+        else:  # `./`: a name can look like an option, or be found through CDPATH
+            directory = shlex.quote(cwd if cwd.startswith("/") else f"./{cwd}")
+        result = await self.run(f"mkdir -p {directory} && cd {directory} && pwd")
+        if result.returncode != 0:
+            msg = f"Failed to use the remote directory {cwd}: {result.stderr}"
+            raise RuntimeError(msg)
+        # A login shell may print something first
+        return str(result.stdout).splitlines()[-1]
 
     @property
     def _work_dir_arg(self) -> str:

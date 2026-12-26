@@ -258,6 +258,61 @@ async def test_relative_file_paths_refer_to_the_working_directory(
     assert (tmp_path / "absolute.txt").read_text() == "y"
 
 
+@pytest.mark.parametrize(
+    ("cwd", "expected"),
+    [("my proj", "my proj"), ("~/my proj", "my proj"), ("~", ""), ("-p/$x", "-p/$x")],
+)
+async def test_working_directory_relative_to_the_home_directory(
+    ssh_server: int,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cwd: str,
+    expected: str,
+):
+    from exxec.ssh_provider import SshExecutionEnvironment
+
+    monkeypatch.chdir(tmp_path)  # where the server of these tests starts commands
+    if cwd.startswith("~"):
+        monkeypatch.setenv("HOME", str(tmp_path))
+    env = SshExecutionEnvironment(
+        host="127.0.0.1",
+        port=ssh_server,
+        username="tester",
+        password="secret",
+        cwd=cwd,
+        known_hosts=None,
+    )
+    async with env:
+        result = await env.execute("import os\n_result = os.getcwd()")
+        assert (result.result, result.error) == (str(tmp_path / expected).rstrip("/"), None)
+        await env.set_file_content("data.txt", "x")
+        assert (await env.execute_command("cat data.txt")).stdout == "x"
+        async with await env.spawn("cat", ["data.txt"]) as handle:
+            assert b"".join([chunk async for chunk in handle.output()]) == b"x"
+    assert (tmp_path / expected / "data.txt").read_text() == "x"
+    assert not (tmp_path / "~").exists()
+
+
+async def test_working_directory_that_cannot_be_created(
+    ssh_server: int,  # noqa: F811
+    tmp_path: Path,
+):
+    from exxec.ssh_provider import SshExecutionEnvironment
+
+    (tmp_path / "file").write_text("")
+    env = SshExecutionEnvironment(
+        host="127.0.0.1",
+        port=ssh_server,
+        username="tester",
+        password="secret",
+        cwd=str(tmp_path / "file" / "proj"),
+        known_hosts=None,
+    )
+    with pytest.raises(RuntimeError, match="Failed to use the remote directory"):
+        async with env:
+            pass
+
+
 async def test_execute_calls_main_reads_result_and_reports_errors(env: SshExecutionEnvironment):
     main_res = await env.execute("async def main():\n    print('hi')\n    return 42\n")
     assert main_res.success, main_res.error
