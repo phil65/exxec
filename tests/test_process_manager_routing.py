@@ -5,7 +5,6 @@ Covers `SpawnProcessManager` (command wrapping, cwd, env vars, cleanup) and
 """
 
 import asyncio
-import os
 import subprocess
 import sys
 from typing import TYPE_CHECKING
@@ -16,6 +15,7 @@ from exxec import LocalExecutionEnvironment, MockExecutionEnvironment
 from exxec.command_line import build_command_line, build_remote_command_line
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
 from exxec.process_manager import KILLED_EXIT_CODE, SpawnProcessManager, StreamingProcessManager
+from tests.test_spawn_local import wait_until_ended
 
 
 if TYPE_CHECKING:
@@ -171,9 +171,7 @@ async def test_local_kill_terminates_child_processes() -> None:
         child_pid = int((await pm.get_output(process_id)).combined.strip())
         await pm.kill_process(process_id)
         assert (await pm.get_process_info(process_id))["exit_code"] == KILLED_EXIT_CODE
-        await asyncio.sleep(0.2)
-        with pytest.raises(ProcessLookupError):
-            os.kill(child_pid, 0)
+        await wait_until_ended(child_pid)
 
 
 async def test_env_exit_cleans_up_running_processes() -> None:

@@ -9,6 +9,7 @@ import pytest
 
 from exxec import LocalExecutionEnvironment
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent
+from tests.test_spawn_local import wait_until_ended
 
 
 if TYPE_CHECKING:
@@ -58,9 +59,7 @@ async def test_timeout_is_total_and_kills_children() -> None:
     assert events[-1].error_type == "TimeoutError"
     output = "".join(e.data for e in events if isinstance(e, OutputEvent))
     child_pid = int(output.splitlines()[0])
-    await asyncio.sleep(0.2)
-    with pytest.raises(ProcessLookupError):
-        os.kill(child_pid, 0)
+    await wait_until_ended(child_pid)
 
 
 @posix_only
@@ -74,9 +73,7 @@ async def test_closing_stream_kills_process() -> None:
                 break
         await stream.aclose()  # type: ignore[attr-defined]
     assert pid is not None
-    await asyncio.sleep(0.2)
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+    await wait_until_ended(pid)
 
 
 @posix_only

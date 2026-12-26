@@ -422,16 +422,58 @@ def _signal_group(pid: int, signum: int) -> None:
             os.kill(pid, signum)
 
 
+_running_members: dict[int, int] = {}
+"""A running process of each group last looked at: saves looking at all processes again."""
+
+
 def _group_alive(pgid: int) -> bool:
+    """Whether a process group has members that are running."""
     if sys.platform == "win32":
         return False
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
+        _running_members.pop(pgid, None)
         return False
     except PermissionError:  # macOS: only unreaped zombies left
         return False
-    return True
+    return sys.platform != "linux" or not _all_exited(pgid)
+
+
+def _all_exited(pgid: int) -> bool:
+    """Whether all members of a group have exited and only wait to be reaped (Linux).
+
+    That is up to PID 1 once their parent is gone. In a container it is often a program
+    that doesn't do it. False without any members, too: then `/proc` doesn't show them.
+    """
+    if (pid := _running_members.pop(pgid, None)) is not None and _has_exited(pid, pgid) is False:
+        _running_members[pgid] = pid
+        return False
+    found = False
+    for folder in Path("/proc").iterdir():
+        if not folder.name.isdecimal():
+            continue
+        match _has_exited(int(folder.name), pgid):
+            case True:
+                found = True
+            case False:
+                _running_members[pgid] = int(folder.name)
+                return False
+    return found
+
+
+def _has_exited(pid: int, pgid: int) -> bool | None:
+    """Whether a member of a group has exited, None if the process is no member (Linux)."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_bytes()
+    except OSError:
+        return None
+    # pid (name) state ppid pgrp ...: the name can contain anything, also spaces and brackets
+    fields = stat.rpartition(b")")[2].split()
+    if int(fields[2]) != pgid:
+        return None
+    # A process whose first thread has ended is shown as a zombie while others are running
+    return fields[0] in (b"Z", b"X") and int(fields[17]) <= 1
 
 
 async def _kill_group_leftovers(pgid: int, *, grace: float, signal: SignalName) -> None:
