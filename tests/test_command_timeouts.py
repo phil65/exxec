@@ -83,7 +83,7 @@ async def test_exit_code_124_before_the_limit_is_the_commands_own():
     for environment in (vercel, microsandbox):
         for timeout in (None, 60):
             result = await environment.execute_command("exit 124", timeout=timeout)
-            assert result.error_type == "CommandError"
+            assert (result.error_type, result.exit_code) == ("CommandError", 124)
     last = [event async for event in vercel.stream_command("exit 124")][-1]
     assert (last.error_type, last.exit_code) == ("CommandError", 124)
 

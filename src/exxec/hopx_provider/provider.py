@@ -265,6 +265,7 @@ class HopxExecutionEnvironment(ExecutionEnvironment):
                 success=success,
                 error=result.stderr if not success else None,
                 error_type="CommandError" if not success else None,
+                exit_code=result.exit_code,
                 stdout=result.stdout,
                 stderr=result.stderr,
             )

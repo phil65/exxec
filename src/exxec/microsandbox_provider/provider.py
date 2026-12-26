@@ -335,6 +335,7 @@ class MicrosandboxExecutionEnvironment(ExecutionEnvironment):
                 success=success,
                 error=stderr if not success else None,
                 error_type="CommandError" if not success else None,
+                exit_code=execution.exit_code,
                 stdout=stdout,
                 stderr=stderr,
             )
