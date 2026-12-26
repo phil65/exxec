@@ -9,7 +9,8 @@ class SandboxConfig(BaseModel):
     """Configuration for sandbox-runtime restrictions.
 
     They hold for commands and file operations alike. Relative paths refer to the
-    environment's working directory (`cwd`), `~` to the home directory.
+    environment's working directory (`cwd`), `~` to the home directory of the host program
+    (also if `env_vars` has another `HOME` for the code).
     """
 
     # Network settings

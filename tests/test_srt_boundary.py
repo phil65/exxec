@@ -322,7 +322,10 @@ def test_srt_only_gets_variables_that_load_no_code(fake_srt, dirs, monkeypatch):
     env_vars = {**withheld, **passed, "PATH": os.environ["PATH"], "SRT_LOG": str(fake_srt)}
     env = SRTExecutionEnvironment(cwd=str(project), env_vars=env_vars)
     outer = env.get_env()
-    assert {name for name in outer if not name.startswith("_EXXEC")} == {*passed, "PATH", "SRT_LOG"}
+    assert {name for name in outer if not name.startswith("_EXXEC")} == {
+        *passed,
+        *("HOME", "PATH", "SRT_LOG"),
+    }
     line = f"import os; print([os.environ.get(name) for name in {[*withheld]}], end='')"
     argv = env.wrap_argv([sys.executable, "-c", line])
     out = subprocess.run(argv, env=outer, capture_output=True, text=True, check=False)
@@ -635,6 +638,25 @@ async def test_commands_and_file_methods_may_do_the_same(dirs):
             await env.get_file_content(str(project / "secrets" / "key"))
     async with SRTExecutionEnvironment(SandboxConfig(allow_write=[], **options)) as env:
         assert await outcomes(env, host / "b") == (False, False)
+    assert list(host.iterdir()) == []
+
+
+@needs_srt
+async def test_home_of_the_code_does_not_move_the_rules(dirs, monkeypatch, tmp_path):
+    host, project = dirs
+    home, other = tmp_path / "home", tmp_path / "other"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh" / "id").write_text("KEY")
+    (other / "work").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    path = f"{other}/work:{os.environ['PATH']}"
+    config = SandboxConfig(allow_write=[".", "~/work"], allow_all_unix_sockets=True)
+    for env_vars in ({"HOME": str(other), "PATH": path}, {"PATH": path}):
+        async with SRTExecutionEnvironment(config, cwd=str(project), env_vars=env_vars) as env:
+            result = await env.execute_command(f"echo ${{HOME-none}}; cat {home}/.ssh/id")
+            assert result.stdout == f"{env_vars.get('HOME', 'none')}\n"
+            # Not in `~/work`, so also no place for programs of the host
+            assert not (await env.execute_command(f"echo > {other}/work/bwrap")).success
     assert list(host.iterdir()) == []
 
 

@@ -114,6 +114,9 @@ def split_env(env: Mapping[str, str], area: WritableArea) -> tuple[dict[str, str
         if name in passed and names_writable(passed[name], area):
             del passed[name]
     passed |= _search_paths(env, area)
+    # srt looks up `~` in the rules here. With a home directory made up for the code, it
+    # would protect (`~/.ssh`) and allow other places than the rules mean.
+    passed["HOME"] = str(Path.home())
     return passed, {name: value for name, value in env.items() if passed.get(name) != value}
 
 

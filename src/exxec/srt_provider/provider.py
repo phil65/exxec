@@ -271,11 +271,13 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         The others, which can make programs load code, go through it under other names, and
         `wrap_command()` puts them back.
         """
-        env, others = host_programs.split_env(self._inner_env(), self._writable_area)
-        lines = []
+        inner = self._inner_env()
+        env, others = host_programs.split_env(inner, self._writable_area)
+        lines = [] if "HOME" in inner else ["unset HOME"]
         for name in others:
             line = f'export {name}="${_INNER_PREFIX}{name}"'
-            if name not in host_programs.SEARCH_PATHS:  # not what srt has set for the sandbox
+            # Not what srt has set for the sandbox
+            if name not in {"HOME", *host_programs.SEARCH_PATHS}:
                 line = f'[ -n "${{{name}+x}}" ] || {line}'
             lines.append(f"{line}; unset {_INNER_PREFIX}{name}")
         if "BASH_ENV" in others:  # srt runs commands with bash, which has started already
