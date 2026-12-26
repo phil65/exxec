@@ -4,7 +4,7 @@ import asyncio
 import shutil
 import sys
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -234,6 +234,47 @@ async def test_hosts_without_the_timeout_program(env: SshExecutionEnvironment, t
     result = await env.execute_command(RUNS_UNTIL_TERM, timeout=0.5)
     assert (result.error_type, result.exit_code) == ("TimeoutError", 124)
     assert (tmp_path / "work dir" / "ended").exists()
+
+
+async def test_more_processes_than_sessions_on_a_connection(
+    env: SshExecutionEnvironment, monkeypatch: pytest.MonkeyPatch
+):
+    """OpenSSH allows 10 on each (`MaxSessions`)."""
+    import asyncssh
+
+    limit = 3
+    counting: list[asyncio.Future[None]] = []
+    running: dict[asyncssh.SSHClientConnection, int] = {}
+    create_process = asyncssh.SSHClientConnection.create_process
+
+    async def limited(connection: asyncssh.SSHClientConnection, *args: Any, **kwargs: Any) -> Any:
+        if running.setdefault(connection, 0) >= limit:
+            raise asyncssh.ChannelOpenError(asyncssh.OPEN_CONNECT_FAILED, "open failed")
+        running[connection] += 1
+        process = await create_process(connection, *args, **kwargs)
+
+        async def count_until_closed() -> None:
+            await process.wait_closed()
+            running[connection] -= 1
+
+        counting.append(asyncio.ensure_future(count_until_closed()))
+        return process
+
+    monkeypatch.setattr(asyncssh.SSHClientConnection, "create_process", limited)
+    manager = env.process_manager
+    started = [manager.start_process("echo started; exec sleep 60") for _ in range(limit)]
+    ids = list(await asyncio.gather(*started))
+    ids += [await manager.start_process("echo started; exec sleep 60") for _ in range(4)]
+    assert len(set(ids)) == limit + 4
+    assert (await env.execute_command("echo hi")).stdout == "hi\n"
+    assert (await env.execute("_result = 1")).result == 1
+    for process_id in ids:
+        await manager.kill_process(process_id)
+    assert len(running) == 3  # noqa: PLR2004
+    connections = [connection for connection in running if connection is not env.connection]
+    await env.__aexit__(None, None, None)
+    assert all(connection.is_closed() for connection in connections)
+    await asyncio.gather(*counting)
 
 
 async def test_sftp_filesystem_copy_and_batch_read(env: SshExecutionEnvironment, tmp_path: Path):

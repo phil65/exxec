@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 
     from exxec.process_handle import SignalName
     from exxec.pty_manager import PtySize
+    from exxec.ssh_provider.sessions import SshSessions
 
 
 READ_CHUNK_SIZE = 65536
@@ -55,7 +56,7 @@ class SshProcessHandle(ProcessHandle):
         process: SSHClientProcess[Any],
         size: PtySize | None,
         *,
-        connection: SSHClientConnection | None = None,
+        connection: SSHClientConnection | SshSessions | None = None,
         pidfile: str | None = None,
     ) -> None:
         """Wrap a started asyncssh client process.
@@ -78,7 +79,7 @@ class SshProcessHandle(ProcessHandle):
     @classmethod
     async def start(
         cls,
-        connection: SSHClientConnection,
+        connection: SSHClientConnection | SshSessions,
         command_line: str,
         *,
         size: PtySize | None,

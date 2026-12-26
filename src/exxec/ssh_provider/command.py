@@ -14,6 +14,8 @@ from exxec.ssh_provider.process_handle import READ_CHUNK_SIZE, SshProcessHandle
 if TYPE_CHECKING:
     from asyncssh import SSHClientConnection, SSHCompletedProcess, SSHReader
 
+    from exxec.ssh_provider.sessions import SshSessions
+
 
 _REMOTE_MARGIN = 10
 """Seconds after the limit until the server ends the command itself, without us."""
@@ -69,7 +71,7 @@ class CommandLine:
 
 
 async def run_command(
-    connection: SSHClientConnection, line: str, command: CommandLine
+    connection: SSHClientConnection | SshSessions, line: str, command: CommandLine
 ) -> SSHCompletedProcess:
     """Run a command, and end it with all it has started at its limit or on cancellation.
 
@@ -97,7 +99,10 @@ async def run_command(
 
 
 async def _run(
-    connection: SSHClientConnection, line: str, command: CommandLine, stop: asyncio.Event
+    connection: SSHClientConnection | SshSessions,
+    line: str,
+    command: CommandLine,
+    stop: asyncio.Event,
 ) -> SSHCompletedProcess:
     import asyncssh
 

@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from exxec.models import Language, ServerInfo
     from exxec.process_handle import ProcessHandle
     from exxec.pty_manager import PtySize
+    from exxec.ssh_provider.sessions import SshSessions
 
 
 logger = get_logger(__name__)
@@ -126,6 +127,7 @@ class SshExecutionEnvironment(ExecutionEnvironment):
 
         self._connection_cm: _ACMWrapper[SSHClientConnection] | None = None
         self.connection: SSHClientConnection | None = None
+        self._sessions: SshSessions | None = None
         self._remote_work_dir: str | None = None
         self._fs: WrapperFileSystem | None = None
         # The SFTP filesystem uses its own connection; tracked to close it on exit.
@@ -145,6 +147,19 @@ class SshExecutionEnvironment(ExecutionEnvironment):
             raise NotInitializedError("SSH")
         return self.connection
 
+    def _open_sessions(self) -> SshSessions:
+        """Where processes are started: on `connection`, and others if it is full."""
+        import asyncssh
+
+        from exxec.ssh_provider.sessions import SshSessions
+
+        connection = self._ensure_connected()
+        if self._sessions is None:
+            self._sessions = SshSessions(
+                connection, lambda: asyncssh.connect(**self.connect_kwargs)
+            )
+        return self._sessions
+
     def _prepend_env_vars(self, command: str) -> str:
         """Prepend (shell-quoted) environment variable exports to a command line."""
         return build_remote_command_line(command, None, self.get_env() or None)
@@ -158,11 +173,11 @@ class SshExecutionEnvironment(ExecutionEnvironment):
         """
         import asyncssh
 
-        connection = self._ensure_connected()
+        sessions = self._open_sessions()
         command = self._prepend_env_vars(command)
         # Output that isn't valid UTF-8 (binary files, Latin-1 text) must not fail the call,
         # and without input the command reads EOF instead of waiting (`input` wins).
-        return await connection.run(
+        return await sessions.run(
             wrap_command(command), input=input, stdin=asyncssh.DEVNULL, errors="replace"
         )
 
@@ -291,8 +306,11 @@ class SshExecutionEnvironment(ExecutionEnvironment):
                         self._remote_work_dir = None
             finally:
                 cm, self._connection_cm = self._connection_cm, None
+                sessions, self._sessions = self._sessions, None
                 self.connection = None
                 try:
+                    if sessions is not None:
+                        await sessions.close()
                     await cm.__aexit__(exc_type, exc_val, exc_tb)
                 except Exception:
                     logger.warning("Failed to close SSH connection", exc_info=True)
@@ -391,12 +409,12 @@ class SshExecutionEnvironment(ExecutionEnvironment):
         from exxec.command_line import build_spawn_command_line
         from exxec.ssh_provider.process_handle import SshProcessHandle
 
-        connection = self._ensure_connected()
+        sessions = self._open_sessions()
         merged_env = {**self.env_vars, **(env or {})}
         command_line = build_spawn_command_line(
             command, args, cwd or self._remote_work_dir, merged_env or None
         )
-        return await SshProcessHandle.start(connection, command_line, size=pty)
+        return await SshProcessHandle.start(sessions, command_line, size=pty)
 
     async def _verify_tools(self) -> None:
         """Verify that required tools are available on the remote machine."""
@@ -502,11 +520,11 @@ class SshExecutionEnvironment(ExecutionEnvironment):
         """
         from exxec.ssh_provider.command import CommandLine, run_command
 
-        connection = self._ensure_connected()
+        sessions = self._open_sessions()
         command = CommandLine(cmd, timeout)
         work_dir = self._remote_work_dir or "."
         line = self._prepend_env_vars(build_remote_command_line(command.text, work_dir, None))
-        return await run_command(connection, wrap_command(line), command)
+        return await run_command(sessions, wrap_command(line), command)
 
     def _new_script_path(self) -> str:
         """A new script path (no extension): concurrent runs must not share a script."""
