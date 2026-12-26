@@ -1,6 +1,8 @@
 """Docker environment setup and teardown with a fake container (no daemon needed)."""
 
+import asyncio
 from pathlib import Path
+import threading
 from types import SimpleNamespace
 from typing import Any, ClassVar, Self
 
@@ -211,3 +213,36 @@ async def test_files_have_the_paths_they_have_in_the_container(fake_container, c
         assert (workdir / "workspaces" / "a.txt").exists()
         with pytest.raises((PermissionError, ValueError)):
             await env.get_file_content("/workspace/../data.txt")
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_cancelled_start_leaves_no_container(
+    fake_container, monkeypatch: pytest.MonkeyPatch, fails: bool
+):
+    """The image is still being pulled, which can't be interrupted."""
+    pulling, pulled, stopped = threading.Event(), threading.Event(), threading.Event()
+
+    def start(self: FakeContainer) -> None:
+        pulling.set()
+        assert pulled.wait(20)
+        self.started = True
+        if fails:
+            msg = "port in use"
+            raise RuntimeError(msg)
+
+    def stop(self: FakeContainer) -> None:
+        self.stopped = self.started
+        stopped.set()
+
+    monkeypatch.setattr(fake_container, "start", start)
+    monkeypatch.setattr(fake_container, "stop", stop)
+    env = DockerExecutionEnvironment()
+    entering = asyncio.create_task(env.__aenter__())
+    assert await asyncio.to_thread(pulling.wait, 20)
+    entering.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await entering
+    pulled.set()
+    assert await asyncio.to_thread(stopped.wait, 20)
+    assert fake_container.instances[0].stopped
+    assert env.container is None
