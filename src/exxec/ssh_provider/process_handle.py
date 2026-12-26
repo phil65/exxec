@@ -145,10 +145,11 @@ class SshProcessHandle(ProcessHandle):
         """Terminate the process, see `ProcessHandle.kill()`."""
         if self._returncode is None and self._exit_reported():
             # Nothing left to signal, but `wait()` would wait for the channel's end
-            self._force_close()
+            self.force_close()
         return await super().kill(grace=grace, signal=signal)
 
-    def _force_close(self) -> None:
+    def force_close(self) -> None:
+        """Close the channel, whatever the server says."""
         self._force_closed = True
         self._process.close()
         self._force_closed_event.set()
@@ -209,16 +210,21 @@ class SshProcessHandle(ProcessHandle):
         except Exception:  # noqa: BLE001
             return False
 
+    async def signal_group(self, sig: SignalName) -> None:
+        """Send a signal to the process and what it has started, also if it has exited."""
+        if not await self._signal_via_pidfile(sig) and not self._exit_reported():
+            with contextlib.suppress(OSError):
+                self._process.send_signal(sig)
+
     async def send_signal(self, sig: SignalName) -> None:
         if self._returncode is not None or self._force_closed:
             return
-        if not self._exit_reported() and not await self._signal_via_pidfile(sig):
-            with contextlib.suppress(OSError):
-                self._process.send_signal(sig)
+        if not self._exit_reported():
+            await self.signal_group(sig)
         if sig == "KILL":
             # Not every server honours signal requests or permits a helper kill;
             # closing the channel hangs up PTY sessions and unblocks wait().
-            self._force_close()
+            self.force_close()
 
     async def _wait(self) -> int:
         wait_task = asyncio.create_task(self._process.wait_closed())

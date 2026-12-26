@@ -68,7 +68,6 @@ async def test_cwd_with_spaces(env: SshExecutionEnvironment, tmp_path: Path):
     assert result.stdout == f"{tmp_path / 'work dir'}\n"
 
 
-@pytest.mark.skipif(shutil.which("timeout") is None, reason="coreutils timeout")
 async def test_execute_command_builtins_with_timeout(env: SshExecutionEnvironment):
     result = await env.execute_command("cd / && pwd", timeout=5)
     assert result.success, result.error
@@ -136,6 +135,76 @@ async def test_execute_leaves_no_scripts(env: SshExecutionEnvironment, tmp_path:
     result = await env.execute("print('hi')")
     assert result.success, result.error
     assert list((tmp_path / "work dir").iterdir()) == []
+
+
+RUNS_UNTIL_TERM = """\
+trap 'echo x > ended; exit' TERM
+echo x > running
+while :; do sleep 0.05; done
+"""
+
+
+async def _wait_for(file: Path) -> None:
+    async with asyncio.timeout(20):
+        while not file.exists():
+            await asyncio.sleep(0.01)
+
+
+@pytest.mark.parametrize("script", [RUNS_UNTIL_TERM, f"({RUNS_UNTIL_TERM}) &"])
+async def test_time_limit_ends_what_keeps_the_output_open(
+    env: SshExecutionEnvironment, tmp_path: Path, script: str
+):
+    """Also something in the background, when the command itself has ended."""
+    async with asyncio.timeout(20):
+        result = await env.execute_command(f"echo out; {script}", timeout=1)
+    assert (result.error_type, result.exit_code) == ("TimeoutError", 124)
+    assert result.error == "Command timed out after 1 seconds"
+    assert result.stdout is not None
+    assert result.stdout.startswith("out\n")
+    assert (tmp_path / "work dir" / "ended").exists()
+
+
+@pytest.mark.parametrize("method", ["execute_command", "execute"])
+@pytest.mark.parametrize("limit", [None, 60])
+async def test_cancelled_calls_end_the_command(
+    env: SshExecutionEnvironment, tmp_path: Path, method: str, limit: float | None
+):
+    env.default_command_timeout = limit
+    code = f"import subprocess\nsubprocess.run(['sh', '-c', {RUNS_UNTIL_TERM!r}])"
+    call = (
+        env.execute_command(RUNS_UNTIL_TERM) if method == "execute_command" else env.execute(code)
+    )
+    task = asyncio.ensure_future(call)
+    await _wait_for(tmp_path / "work dir" / "running")
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await _wait_for(tmp_path / "work dir" / "ended")
+
+
+async def test_time_limit_of_code(env: SshExecutionEnvironment):
+    env.default_command_timeout = 2
+    code = "import time\nprint('before', flush=True)\ntime.sleep(60)"
+    result = await env.execute(code)
+    assert (result.error_type, result.exit_code) == ("TimeoutError", 124)
+    assert result.error == "Execution timed out after 2 seconds"
+    last = [event async for event in env.stream_code(code)][-1]
+    assert isinstance(last, ProcessErrorEvent)
+    assert (last.error_type, last.exit_code) == ("TimeoutError", 124)
+
+
+async def test_hosts_without_the_timeout_program(env: SshExecutionEnvironment, tmp_path: Path):
+    """MacOS, for example."""
+    (tmp_path / "bin").mkdir()
+    for name in ("sh", "sleep"):
+        (tmp_path / "bin" / name).symlink_to(shutil.which(name) or name)
+    env.env_vars = {"PATH": str(tmp_path / "bin")}
+    result = await env.execute_command("echo out; exit 124", timeout=30)
+    assert (result.stdout, result.error_type) == ("out\n", "RemoteCommandError")
+    assert result.exit_code == 124  # noqa: PLR2004
+    result = await env.execute_command(RUNS_UNTIL_TERM, timeout=0.5)
+    assert (result.error_type, result.exit_code) == ("TimeoutError", 124)
+    assert (tmp_path / "work dir" / "ended").exists()
 
 
 async def test_sftp_filesystem_copy_and_batch_read(env: SshExecutionEnvironment, tmp_path: Path):
@@ -218,7 +287,6 @@ async def test_execute_javascript_calls_main(ssh_server: int, tmp_path: Path):  
         cwd=str(tmp_path),
         language="javascript",
         known_hosts=None,
-        default_command_timeout=None,  # macOS has no `timeout`
     ) as js_env:
         res = await js_env.execute("async function main() { return 42; }")
         assert res.success, res.error

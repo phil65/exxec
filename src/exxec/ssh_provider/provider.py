@@ -13,8 +13,6 @@ from exxec.base import ExecutionEnvironment
 from exxec.command_line import (
     TIMEOUT_EXIT_CODE,
     build_remote_command_line,
-    hit_timeout,
-    with_timeout,
 )
 from exxec.events import OutputEvent, ProcessCompletedEvent, ProcessErrorEvent, ProcessStartedEvent
 from exxec.exceptions import NotInitializedError
@@ -50,6 +48,11 @@ logger = get_logger(__name__)
 
 PROCESS_CLEANUP_TIMEOUT = DEFAULT_KILL_GRACE + 2.0
 """Seconds the background processes get to end when the environment closes."""
+
+
+def _hit_limit(result: SSHCompletedProcess) -> bool:
+    """Whether a command was ended by its time limit, and hasn't itself exited with 124."""
+    return result.returncode == TIMEOUT_EXIT_CODE and result.exit_status is None
 
 
 class _AsyncClosable(Protocol):
@@ -411,6 +414,18 @@ class SshExecutionEnvironment(ExecutionEnvironment):
             raw_out, raw_err = result.stdout, result.stderr
             stdout = raw_out.decode() if isinstance(raw_out, bytes) else (raw_out or "")
             stderr = raw_err.decode() if isinstance(raw_err, bytes) else (raw_err or "")
+            if _hit_limit(result):
+                msg = f"Execution timed out after {self.default_command_timeout} seconds"
+                return ExecutionResult(
+                    result=None,
+                    duration=time.time() - start_time,
+                    success=False,
+                    error=msg,
+                    error_type="TimeoutError",
+                    exit_code=TIMEOUT_EXIT_CODE,
+                    stdout=stdout,
+                    stderr=stderr,
+                )
             execution_result, error_info = parse_output(stdout, result.returncode)
             stdout = strip_result_line(stdout)
             if result.returncode == 0 and error_info is None:
@@ -446,13 +461,22 @@ class SshExecutionEnvironment(ExecutionEnvironment):
     ) -> SSHCompletedProcess:
         """Run a command in the working directory.
 
+        At the limit, or if the call is cancelled, the command ends with all it has started.
+
         Args:
             cmd: Command to run
             timeout: Optional timeout in seconds (None means no timeout)
+
+        Returns:
+            The result. At the limit, `returncode` is 124 and `exit_status` is None.
         """
-        command = with_timeout(cmd, timeout)
+        from exxec.ssh_provider.command import CommandLine, run_command
+
+        connection = self._ensure_connected()
+        command = CommandLine(cmd, timeout)
         work_dir = self._remote_work_dir or "."
-        return await self.run(build_remote_command_line(command, work_dir, None))
+        line = self._prepend_env_vars(build_remote_command_line(command.text, work_dir, None))
+        return await run_command(connection, wrap_command(line), command)
 
     def _new_script_path(self) -> str:
         """A new script path (no extension): concurrent runs must not share a script."""
@@ -524,7 +548,7 @@ class SshExecutionEnvironment(ExecutionEnvironment):
             stderr = err.decode() if isinstance(err := result.stderr, bytes) else err
             stdout = out.decode() if isinstance(out := result.stdout, bytes) else out
             duration = time.time() - start_time
-            timed_out = hit_timeout(result.returncode, effective_timeout, duration)
+            timed_out = _hit_limit(result)
             error: str | None = None
             if timed_out:
                 error = f"Command timed out after {effective_timeout} seconds"
@@ -537,7 +561,7 @@ class SshExecutionEnvironment(ExecutionEnvironment):
                 success=success,
                 error=error,
                 error_type=error_type if not success else None,
-                exit_code=TIMEOUT_EXIT_CODE if timed_out else result.returncode,
+                exit_code=result.returncode,
                 stdout=stdout,
                 stderr=stderr,
             )
@@ -573,7 +597,14 @@ class SshExecutionEnvironment(ExecutionEnvironment):
                 yield OutputEvent(process_id=process_id, data=stderr, stream="stderr")
 
             exit_code = result.returncode or 0
-            if exit_code == 0:
+            if _hit_limit(result):
+                yield ProcessErrorEvent(
+                    process_id=process_id,
+                    error=f"Process timed out after {self.default_command_timeout} seconds",
+                    error_type="TimeoutError",
+                    exit_code=exit_code,
+                )
+            elif exit_code == 0:
                 yield ProcessCompletedEvent(process_id=process_id, exit_code=exit_code)
             else:
                 yield ProcessErrorEvent(
