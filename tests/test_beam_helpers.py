@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -191,12 +192,13 @@ async def test_time_limit_is_kept_in_the_sandbox():
 
     def exec_(*args: str, **_kwargs: object) -> FakeProcess:
         commands.append(args)
+        time.sleep(0.02)
         return FakeProcess(["partial\n"], exit_code=124)
 
     env = BeamExecutionEnvironment()
     env.instance = SimpleNamespace(ok=True, process=SimpleNamespace(exec=exec_))  # type: ignore[assignment]
-    result = await env.execute_command("sleep 60", timeout=3)
-    assert commands == [("sh", "-c", "timeout -k 2 3 sh -c 'sleep 60'")]
+    result = await env.execute_command("sleep 60", timeout=0.01)
+    assert commands == [("sh", "-c", "timeout -k 2 0.01 sh -c 'sleep 60'")]
     assert (result.error_type, result.stdout) == ("TimeoutError", "partial")
 
 
