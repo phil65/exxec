@@ -305,6 +305,8 @@ class LocalPtyProcessHandle(ProcessHandle):
             if not chunk:
                 return
             yield chunk
+            # With steady output there is always something to read: let others run, too
+            await asyncio.sleep(0)
 
     async def write(self, data: bytes) -> None:
         async with self._write_lock:

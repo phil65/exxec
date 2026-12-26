@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import textwrap
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -392,6 +393,32 @@ async def test_signal_immediately_after_spawn_is_delivered() -> None:
             async with handle:
                 await handle.send_signal("HUP")
                 assert await asyncio.wait_for(handle.wait(), timeout=5) == 129  # noqa: PLR2004
+
+
+@posix_only
+async def test_steady_terminal_output_lets_other_tasks_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    from exxec.local_provider import process_handle
+
+    monkeypatch.setattr(process_handle, "READ_CHUNK_SIZE", 10)
+    chunks = 50
+    reader, writer = os.pipe()  # like a terminal in which everything is there already
+    os.write(writer, b"x" * 10 * chunks)
+    os.close(writer)
+    process = SimpleNamespace(pid=0, returncode=0)
+    handle = process_handle.LocalPtyProcessHandle(process, reader, PtySize())  # type: ignore[arg-type]
+    turns = 0
+
+    async def other() -> None:
+        nonlocal turns
+        while True:
+            turns += 1
+            await asyncio.sleep(0)
+
+    task = asyncio.create_task(other())
+    assert await read_all(handle) == b"x" * 10 * chunks
+    task.cancel()
+    assert turns >= chunks
+    await handle._release()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="needs a subreaper")
