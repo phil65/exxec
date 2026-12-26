@@ -235,7 +235,7 @@ class LocalExecutionEnvironment(ExecutionEnvironment):
 
     async def _install_dependencies(self) -> str | None:
         try:
-            pip = self._pip_command()
+            pip = await asyncio.to_thread(self._pip_command)
         except RuntimeError as e:
             return str(e)
         return await self._run_installer([*pip, "install", *self.dependencies])

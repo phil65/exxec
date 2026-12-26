@@ -1,22 +1,18 @@
 """What sandboxed code may change, and what the host must therefore not run."""
 
-import os
 from pathlib import Path
 import re
 from typing import TYPE_CHECKING
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Iterator
 
     from exxec_config import SandboxConfig
 
 
 ALWAYS_WRITABLE = ("/tmp/claude", "/private/tmp/claude", "~/.npm/_logs", "~/.claude/debug")
 """Directories srt lets the sandbox write to without being asked."""
-
-SEARCH_PATHS = ("PATH", "LD_LIBRARY_PATH")
-"""Variables naming the directories that programs and libraries are loaded from."""
 
 
 class WritableArea:
@@ -40,6 +36,9 @@ class WritableArea:
     def _resolve(self, entry: str) -> Path:
         return (self._cwd / Path(entry).expanduser()).resolve()
 
+    def _is_denied(self, place: Path) -> bool:
+        return any(place.is_relative_to(denied) for denied in self._denied)
+
     def contains(self, path: str | Path) -> bool:
         """Whether sandboxed code may change what is found under a path.
 
@@ -47,44 +46,31 @@ class WritableArea:
         """
         return any(
             any(place.is_relative_to(allowed) for allowed in self._allowed)
-            and not any(place.is_relative_to(denied) for denied in self._denied)
-            for place in self._places(self._cwd / path)
+            and not self._is_denied(place)
+            for place in places(self._cwd / path)
         )
 
-    def _places(self, path: Path) -> Iterator[Path]:
-        """The path itself and each link on the way, by the real place of its directory."""
-        for part in (*reversed(path.parents), path):
-            if part.is_symlink():
-                link = part.parent.resolve() / part.name
-                yield link
-                target = link.parent / link.readlink()
-                if target != link and not _is_loop(link):
-                    yield from self._places(target)
-        yield path.resolve()
+    def reaches(self, folder: str | Path) -> bool:
+        """Whether sandboxed code may change a folder or anything in it."""
+        if self.contains(folder):
+            return True
+        real = (self._cwd / folder).resolve()
+        return any(
+            allowed.is_relative_to(real) and not self._is_denied(allowed)
+            for allowed in self._allowed
+        )
 
-    def without_writable(self, env: Mapping[str, str]) -> dict[str, str]:
-        """Return variables for a program outside the sandbox.
 
-        Args:
-            env: Variables for the code in the sandbox
-
-        Returns:
-            The same variables, but with search paths that have neither relative entries nor
-            directories of this area, and without Node options that name a file in it
-        """
-        result = dict(env)
-        for name in SEARCH_PATHS:
-            entries = result.pop(name, "").split(os.pathsep)
-            safe = [e for e in entries if Path(e).is_absolute() and not self.contains(e)]
-            if safe:
-                result[name] = os.pathsep.join(safe)
-            elif name == "PATH" and name in env:  # an empty one is the current directory
-                result[name] = os.defpath
-        words = re.split(r"[\s=\"]+", env.get("NODE_OPTIONS", ""))
-        files = [word for word in words if re.search(r"[/\\]|\.[cm]?js$", word)]
-        if any(self.contains(file.removeprefix("file://")) for file in files):
-            del result["NODE_OPTIONS"]
-        return result
+def places(path: Path) -> Iterator[Path]:
+    """The path itself and each link on the way, by the real place of its directory."""
+    for part in (*reversed(path.parents), path):
+        if part.is_symlink():
+            link = part.parent.resolve() / part.name
+            yield link
+            target = link.parent / link.readlink()
+            if target != link and not _is_loop(link):
+                yield from places(target)
+    yield path.resolve()
 
 
 def _fixed_part(entry: str) -> str:

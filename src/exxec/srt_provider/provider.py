@@ -11,7 +11,9 @@ from typing import TYPE_CHECKING, Any, Self
 
 from exxec.command_line import build_command_line, check_env_names
 from exxec.local_provider import LocalExecutionEnvironment
+from exxec.log import get_logger
 from exxec.pep723 import ScriptError
+from exxec.srt_provider import host_programs
 from exxec.srt_provider.writable_area import WritableArea
 from exxec_config import SandboxConfig
 
@@ -27,14 +29,16 @@ if TYPE_CHECKING:
     from exxec.pty_manager import PtySize
 
 
+logger = get_logger(__name__)
+
 _ENV_PREFIX = "_EXXEC_ENV_"
 """Names under which `spawn()` hands a caller's variables through srt."""
 
 _INNER_PREFIX = "_EXXEC_INNER_"
-"""Names under which the variables that srt itself must not use go through it."""
+"""Names under which the variables that srt itself must not get go through it."""
 
-_HOST_PROGRAMS = ("srt", "node", "bwrap", "socat", "rg")
-"""What runs outside the sandbox to set it up (bwrap and socat on Linux)."""
+_RESTORE = "_EXXEC_RESTORE"
+"""Variable with the shell code that gives them their names back in the sandbox."""
 
 _PIP_CODE = """\
 import sys
@@ -71,9 +75,11 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
 
     What sandboxed code can write must not be run outside the sandbox. srt, the programs it
     uses and pip are therefore looked up without directories of `PATH` that are writable
-    in the sandbox; the code itself gets the whole `PATH`. This doesn't protect programs
-    that others run later: keep a virtual environment inside the project out of reach, e.g.
-    with `deny_write=[".venv"]`.
+    in the sandbox, only get the environment variables they are known to need, and are
+    refused if a folder they load modules from is writable (`node_modules`, site-packages,
+    a project installed in editable mode). The code itself gets all variables. This doesn't
+    protect programs that others run later: keep a virtual environment inside the project
+    out of reach, e.g. with `deny_write=[".venv"]`.
     """
 
     def __init__(
@@ -115,6 +121,8 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
             inherit_env=inherit_env,
         )
         self.sandbox_config = sandbox_config or SandboxConfig()
+        self._programs_checked = False
+        self._user_site = True
         self._settings_file = self._create_settings_file()
         atexit.register(self._cleanup_settings_file)
 
@@ -132,21 +140,10 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         return WritableArea(self.sandbox_config, self.cwd)
 
     def _check_host_programs(self) -> None:
-        inner = self._inner_env()
-        area = self._writable_area
-        path, safe_path = (
-            env.get("PATH", os.defpath) for env in (inner, area.without_writable(inner))
-        )
-        for program in _HOST_PROGRAMS:
-            if (found := shutil.which(program, path=path)) is None:
-                continue
-            safe = shutil.which(program, path=safe_path)
-            if safe is None or area.contains(safe):
-                msg = (
-                    f"{program!r} runs outside the sandbox, but code in the sandbox can change it: "
-                    f"{safe or found}. Install it elsewhere, or add its directory to `deny_write`"
-                )
-                raise RuntimeError(msg)
+        """Check srt before its first start (the environment may be used without entering it)."""
+        if not self._programs_checked:
+            host_programs.check_programs(self._inner_env(), self._writable_area)
+            self._programs_checked = True
 
     @classmethod
     def _for_script(cls, metadata: ScriptMetadata, **kwargs: Any) -> Self:
@@ -235,25 +232,22 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         return EnvironmentSRTFS(self)
 
     def _pip_command(self) -> list[str]:
-        """Pip runs outside the sandbox: not from a file that sandboxed code can write.
+        """Pip runs outside the sandbox: from nothing that sandboxed code can write.
 
         Except in the host program's own virtual environment, which runs outside anyway.
         """
         assert self.executable
+        area = self._writable_area
+        host_programs.check_requirements(self.dependencies, area)
         python = shutil.which(self.executable) or self.executable
         is_own = Path(python).absolute().is_relative_to(sys.prefix)
-        if self._writable_area.contains(python) and not is_own:
-            msg = (
-                f"{python} would run outside the sandbox, but code in the sandbox can change it. "
-                "Add its virtual environment to `deny_write`, or install the packages yourself"
-            )
-            raise RuntimeError(msg)
+        self._user_site = host_programs.check_python(python, area, self._pip_env(), trusted=is_own)
         return [python, "-c", _PIP_CODE]
 
     def _pip_env(self) -> dict[str, str]:
-        env = self._writable_area.without_writable(os.environ)
-        # PYTHONPATH and others that make pip load files from elsewhere
-        return {name: value for name, value in env.items() if not name.startswith("PYTHON")}
+        env, left_out = host_programs.pip_env(os.environ, self._writable_area)
+        logger.debug("Not passed to pip: %s", ", ".join(left_out))
+        return env if self._user_site else {**env, "PYTHONNOUSERSITE": "1"}
 
     def _create_settings_file(self) -> Path:
         """Create the srt settings file, where no sandbox can write to it."""
@@ -274,29 +268,31 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
     def get_env(self) -> dict[str, str]:
         """Environment variables that srt itself starts with, outside the sandbox.
 
-        What differs from the ones for the code goes through srt under another name, and
-        `wrap_command()` puts it back.
+        The others, which can make programs load code, go through it under other names, and
+        `wrap_command()` puts them back.
         """
-        inner = self._inner_env()
-        env = self._writable_area.without_writable(inner)
-        changed = [name for name, value in inner.items() if env.get(name) != value]
-        return env | {f"{_INNER_PREFIX}{name}": inner[name] for name in changed}
-
-    def _restore_env(self) -> list[str]:
-        """Shell lines that give the code in the sandbox its own variables."""
-        names = [name for name in self.get_env() if name.startswith(_INNER_PREFIX)]
-        return [
-            f'export {name.removeprefix(_INNER_PREFIX)}="${name}"; unset {name}' for name in names
-        ]
+        env, others = host_programs.split_env(self._inner_env(), self._writable_area)
+        lines = []
+        for name in others:
+            line = f'export {name}="${_INNER_PREFIX}{name}"'
+            if name not in host_programs.SEARCH_PATHS:  # not what srt has set for the sandbox
+                line = f'[ -n "${{{name}+x}}" ] || {line}'
+            lines.append(f"{line}; unset {_INNER_PREFIX}{name}")
+        if "BASH_ENV" in others:  # srt runs commands with bash, which has started already
+            lines.append('[ ! -r "$BASH_ENV" ] || . "$BASH_ENV"')
+        restore = "\n".join([*lines, f"unset {_RESTORE}"])
+        return {**env, **{f"{_INNER_PREFIX}{k}": v for k, v in others.items()}, _RESTORE: restore}
 
     def wrap_command(self, command: str) -> str:
         """Wrap command with srt sandbox."""
         # `-c`: srt takes a positional argument as a program name, not as a shell line
-        line = "\n".join([*self._restore_env(), command])
-        return shlex.join(["srt", "--settings", str(self._settings_file), "-c", line])
+        return shlex.join(self._srt_argv(command))
 
     def wrap_argv(self, argv: list[str]) -> list[str]:
         """Wrap a program invocation with srt sandbox."""
-        restore = self._restore_env()
-        line = "\n".join([*restore, f"exec {shlex.join(argv)}" if restore else shlex.join(argv)])
+        return self._srt_argv(f"exec {shlex.join(argv)}")
+
+    def _srt_argv(self, line: str) -> list[str]:
+        self._check_host_programs()
+        line = f'eval "${_RESTORE}"\n{line}'
         return ["srt", "--settings", str(self._settings_file), "-c", line]

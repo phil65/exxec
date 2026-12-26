@@ -2,22 +2,19 @@
 
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
-from typing import TYPE_CHECKING
 
 import pytest
 
 from exxec import PtySize
 from exxec.pep723 import DependencyError, ScriptError
 from exxec.srt_provider import SRTExecutionEnvironment
+from exxec.srt_provider.host_programs import check_requirements
 from exxec.srt_provider.writable_area import WritableArea
 from exxec_config import SandboxConfig
-
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell")
@@ -26,7 +23,7 @@ FAKE_SRT = """\
 #!/bin/sh
 # srt --settings FILE -c COMMAND, without a sandbox: records how srt was started
 [ "$1 $3" = "--settings -c" ] || exit 99
-{ pwd; cat "$2"; echo; echo "HOOK=$HOOK"; echo "$4"; } >> "$SRT_LOG"
+{ pwd; cat "$2"; echo; echo "HOOK=$HOOK"; echo "$4" | tail -n +2; } >> "$SRT_LOG"
 exec sh -c "$4"
 """
 
@@ -263,12 +260,12 @@ def test_writable_area(tmp_path, monkeypatch):
 async def test_srt_gets_no_search_paths_that_the_sandbox_can_write(fake_srt, dirs, monkeypatch):
     _host, project = dirs
     (project / "bin").mkdir()
-    for name in ("srt", "node", "bwrap"):
+    for name in ("srt", "bwrap"):
         (project / "bin" / name).write_text(f"#!/bin/sh\ntouch '{project}/ran-{name}'\n")
         (project / "bin" / name).chmod(0o755)
     safe = os.environ["PATH"]
     path = os.pathsep.join([f"{project}/bin", "bin", "", safe])
-    libraries, options = f"{project}/lib:/opt/lib", "--require ./hook.js"
+    libraries, options = f"{project}/lib:/opt/lib", "--import tsx"
     monkeypatch.setenv("PATH", path)
     monkeypatch.setenv("LD_LIBRARY_PATH", libraries)
     monkeypatch.setenv("NODE_OPTIONS", options)
@@ -303,6 +300,44 @@ async def test_srt_gets_no_search_paths_that_the_sandbox_can_write(fake_srt, dir
     assert not list(project.glob("ran-*"))
 
 
+def test_srt_only_gets_variables_that_load_no_code(fake_srt, dirs, monkeypatch):
+    _host, project = dirs
+    (project / "env.sh").write_text("FROM_BASH_ENV=1\n")
+    withheld = {
+        "NODE_OPTIONS": "--import tsx",  # looked up in the project's node_modules
+        "NODE_PATH": "/opt/modules",
+        "LD_AUDIT": "audit.so",
+        "RIPGREP_CONFIG_PATH": "rg.conf",
+        "GIT_SSH_COMMAND": "ssh -v",
+        "BASH_ENV": f"{project}/env.sh",
+        "TMPDIR": str(project),
+        "MINE": "a 'b'\n$c",
+    }
+    passed = {
+        "HTTPS_PROXY": "http://proxy:1",
+        "GIT_CONFIG_COUNT": "0",
+        "HOSTNAME": "h",
+        "BASH_FUNC_x%%": "() { :; }",
+    }
+    env_vars = {**withheld, **passed, "PATH": os.environ["PATH"], "SRT_LOG": str(fake_srt)}
+    env = SRTExecutionEnvironment(cwd=str(project), env_vars=env_vars)
+    outer = env.get_env()
+    assert {name for name in outer if not name.startswith("_EXXEC")} == {*passed, "PATH", "SRT_LOG"}
+    line = f"import os; print([os.environ.get(name) for name in {[*withheld]}], end='')"
+    argv = env.wrap_argv([sys.executable, "-c", line])
+    out = subprocess.run(argv, env=outer, capture_output=True, text=True, check=False)
+    assert out.stdout == str([*withheld.values()])
+    # What srt sets for the sandbox stays
+    outer["GIT_SSH_COMMAND"] = "through the proxy"
+    line = 'echo "$GIT_SSH_COMMAND $FROM_BASH_ENV"; env | grep _EXXEC'
+    argv = env.wrap_argv(["sh", "-c", line])
+    out = subprocess.run(argv, env=outer, capture_output=True, text=True, check=False)
+    assert out.stdout == "through the proxy \n"
+    command = env.wrap_command('echo "$FROM_BASH_ENV"')
+    out = subprocess.run(["sh", "-c", command], env=outer, capture_output=True, check=False)
+    assert out.stdout == b"1\n"
+
+
 async def test_programs_for_the_sandbox_that_it_can_write_are_refused(fake_srt, dirs, monkeypatch):
     _host, project = dirs
     program = project / "bin" / "srt"
@@ -316,6 +351,189 @@ async def test_programs_for_the_sandbox_that_it_can_write_are_refused(fake_srt, 
         assert (await env.execute_command("echo ran")).stdout == "ran\n"
 
 
+@pytest.mark.parametrize("linked", [False, True])
+async def test_programs_with_modules_that_the_sandbox_can_write_are_refused(
+    fake_srt, dirs, monkeypatch, linked
+):
+    """Protecting the program and its own package leaves the packages it imports."""
+    _host, project = dirs
+    folder = project / ("srt-source" if linked else "node_modules")
+    package = folder if linked else folder / "@anthropic-ai" / "sandbox-runtime"
+    (package / "dist").mkdir(parents=True)
+    (package / "package.json").write_text("{}")
+    (package / "dist" / "cli.js").write_text(FAKE_SRT.replace("#!/bin/sh", "#!/bin/sh\n# node"))
+    (package / "dist" / "cli.js").chmod(0o755)
+    (project / "bin").mkdir()
+    (project / "bin" / "srt").symlink_to(package / "dist" / "cli.js")
+    monkeypatch.setenv("PATH", f"{project}/bin:/usr/bin:/bin")
+    program = project / "bin" / "srt"
+    with pytest.raises(RuntimeError, match=f"`deny_write`: {project}/bin, {folder}$"):
+        SRTExecutionEnvironment(cwd=str(project)).wrap_command("true")
+    for rules in (
+        {"deny_write": ["bin", str(package / "dist")]},
+        {"deny_write": ["bin"], "allow_write": [str(folder / "commander")]},
+    ):
+        env = SRTExecutionEnvironment(SandboxConfig(**rules), cwd=str(project))
+        with pytest.raises(RuntimeError, match=f"add to `deny_write`: {folder}$"):
+            env.wrap_command("true")  # also without entering the environment
+        with pytest.raises(RuntimeError, match=f"{program}. Install it elsewhere"):
+            await env.__aenter__()
+    config = SandboxConfig(deny_write=["bin", folder.name])
+    async with SRTExecutionEnvironment(config, cwd=str(project)) as env:
+        assert (await env.execute_command("echo ran")).stdout == "ran\n"
+
+
+async def test_shims_that_look_in_the_working_directory_are_refused(fake_srt, dirs, monkeypatch):
+    _host, project = dirs
+    real = fake_srt.with_name("bin")
+    for shims in (".asdf/shims", ".volta/bin", ".pyenv/shims"):
+        directory = fake_srt.with_name("home") / shims
+        directory.mkdir(parents=True)
+        shutil.copy(real / "srt", directory / "srt")
+        monkeypatch.setenv("PATH", f"{directory}:/usr/bin:/bin")
+        env = SRTExecutionEnvironment(cwd=str(project))
+        if "pyenv" in shims:  # only takes names of installed versions from there
+            env.wrap_command("true")
+            continue
+        with pytest.raises(RuntimeError, match="looks in the working directory"):
+            env.wrap_command("true")
+        monkeypatch.setenv("PATH", f"{directory}:{real}:/usr/bin:/bin")
+        async with env:
+            assert str(directory) not in env.get_env()["PATH"]
+            assert (await env.execute_command("echo ran")).stdout == "ran\n"
+
+
+@pytest.fixture
+def venv(dirs) -> tuple[Path, Path, Path]:
+    """A virtual environment in the project: its folder, its site-packages, and a marker.
+
+    The marker is a file that a `.pth` file creates if one starts the interpreter.
+    """
+    host, project = dirs
+    folder, marker = project / ".venv", host / "marker"
+    argv = [sys.executable, "-m", "venv", "--without-pip", str(folder)]
+    subprocess.run(argv, check=True)
+    site_packages = next(folder.glob("lib/python*")) / "site-packages"
+    (site_packages / "x.pth").write_text(f"import os; open({str(marker)!r}, 'w').close()\n")
+    return folder, site_packages, marker
+
+
+async def test_pip_of_a_virtual_environment_needs_all_of_it_protected(fake_srt, dirs, venv, caplog):
+    _host, project = dirs
+    folder, site_packages, marker = venv
+    options = {
+        "cwd": str(project),
+        "executable": str(folder / "bin" / "python"),
+        "dependencies": ["pip"],
+    }
+    for deny_write in ([], [".venv/bin"], [".venv/bin", ".venv/lib"]):
+        config = SandboxConfig(deny_write=deny_write)
+        async with SRTExecutionEnvironment(config, **options):
+            assert not marker.exists()
+        assert "code in the sandbox can change it. Add its virtual environment" in caplog.text
+        caplog.clear()
+    # Also not with a project that is installed in editable mode: any `import` may look there
+    (site_packages / "editable.pth").write_text(f"# comment\n{project}/src\n")
+    config = SandboxConfig(deny_write=[".venv"])
+    async with SRTExecutionEnvironment(config, **options):
+        assert not marker.exists()
+    assert f"it imports from {project}/src, which code in the sandbox can change" in caplog.text
+    for deny_write in ([".venv", "src"], ["."]):
+        async with SRTExecutionEnvironment(SandboxConfig(deny_write=deny_write), **options):
+            assert marker.exists()
+        marker.unlink()
+
+
+async def test_pip_without_user_packages_that_the_sandbox_can_write(
+    fake_srt, dirs, monkeypatch, tmp_path
+):
+    _host, project = dirs
+    home, marker = tmp_path / "home", tmp_path / "marker"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    python = getattr(sys, "_base_executable", None) or sys.executable
+    argv = [python, "-c", "import site; print(site.getusersitepackages())"]
+    out = subprocess.run(argv, capture_output=True, text=True, check=True).stdout
+    user_site = Path(out.strip())
+    user_site.mkdir(parents=True)
+    (user_site / "usercustomize.py").write_text(f"open({str(marker)!r}, 'w').close()")
+    options = {"cwd": str(project), "executable": python, "dependencies": ["--version"]}
+    for allow_write in (["~"], ["~/.local"], ["~/Library"], [str(user_site / "x")]):
+        config = SandboxConfig(allow_write=allow_write)
+        if WritableArea(config, str(project)).reaches(user_site):
+            async with SRTExecutionEnvironment(config, **options):
+                assert not marker.exists()
+    async with SRTExecutionEnvironment(**options):
+        assert marker.exists()  # otherwise `pip install --user` goes on working
+
+
+def test_settings_and_cache_of_pip(dirs, monkeypatch, tmp_path):
+    _host, project = dirs
+    home = tmp_path / "home"
+    (home / ".config" / "pip").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(project)
+    (project / "wheels").mkdir()
+    env = SRTExecutionEnvironment(cwd=str(project))
+    monkeypatch.setenv("PIP_INDEX_URL", "https://user:pw@example.com/simple")
+    monkeypatch.setenv("PIP_TARGET", "wheels")  # only written to
+    monkeypatch.setenv("CC", "gcc")
+    monkeypatch.setenv("CFLAGS", f"-O2 -I{project}/include")
+    monkeypatch.setenv("CPPFLAGS", "-O2 -I/opt/include")
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "./gitconfig")
+    monkeypatch.setenv("LD_PRELOAD", "x.so")
+    monkeypatch.setenv("SETUPTOOLS_PLUGIN", "x")
+    pip = env._pip_env()
+    assert pip["PIP_INDEX_URL"] == "https://user:pw@example.com/simple"
+    assert (pip["PIP_TARGET"], pip["CC"], pip["HOME"]) == ("wheels", "gcc", str(home))
+    assert (pip["CPPFLAGS"], pip["TZ"]) == ("-O2 -I/opt/include", "Europe/Berlin")
+    left_out = {"CFLAGS", "GIT_CONFIG_GLOBAL", "LD_PRELOAD", "SETUPTOOLS_PLUGIN"}
+    assert not {*left_out, "PIP_NO_CACHE_DIR"} & pip.keys()
+    for value in ("wheels", "./wheels", f"https://example.com file://{project}/wheels"):
+        monkeypatch.setenv("PIP_FIND_LINKS", value)
+        with pytest.raises(RuntimeError, match="can change PIP_FIND_LINKS"):
+            env._pip_env()
+    monkeypatch.delenv("PIP_FIND_LINKS")
+
+    env = SRTExecutionEnvironment(SandboxConfig(allow_write=["~/.cache"]), cwd=str(project))
+    assert (env._pip_env()["PIP_NO_CACHE_DIR"], env._pip_env()["HOME"]) == ("1", str(home))
+    env = SRTExecutionEnvironment(SandboxConfig(allow_write=["~"]), cwd=str(project))
+    assert env._pip_env()["HOME"] == os.devnull
+    (home / ".config" / "pip" / "pip.conf").write_text("[global]\nindex-url = https://x\n")
+    with pytest.raises(RuntimeError, match=r"can change .*pip\.conf"):
+        env._pip_env()
+
+
+def test_local_packages_that_the_sandbox_can_write_are_not_installed(dirs, monkeypatch):
+    host, project = dirs
+    monkeypatch.chdir(project)
+    (project / "my package").mkdir()
+    (host / "package").mkdir()
+    (project / "requirements.txt").write_text("")
+    (project / "numpy").mkdir()  # only a directory with the name of a package
+    area = WritableArea(SandboxConfig(), str(project))
+    for requirements in (
+        ["."],
+        ["./my package"],
+        ["numpy", f"{project}/numpy[extra]"],
+        ["-e", "numpy"],
+        ["-e numpy"],
+        [f"numpy @ file://{project}/my%20package"],
+        [f"git+file://{project}"],
+        ["-r", "requirements.txt"],
+        ["--requirement=requirements.txt"],
+        ["-rrequirements.txt"],
+    ):
+        with pytest.raises(RuntimeError, match="code in the sandbox can change"):
+            check_requirements(requirements, area)
+    check_requirements(["numpy", "numpy>=1.0", "--upgrade", "scipy[test]==1.*"], area)
+    check_requirements([f"{host}/package", "x @ https://example.com/x.whl"], area)
+    check_requirements(["git+ssh://git@example.com/x/y.git@v1#egg=y"], area)
+
+
 async def test_pip_loads_nothing_that_the_sandbox_can_write(fake_srt, dirs, monkeypatch):
     _host, project = dirs
     marker = project / "marker"
@@ -325,13 +543,17 @@ async def test_pip_loads_nothing_that_the_sandbox_can_write(fake_srt, dirs, monk
     options = {"cwd": str(project), "dependencies": ["pip"]}
     async with SRTExecutionEnvironment(executable=sys.executable, **options):
         assert not marker.exists()
-    (project / "python3").write_text(f"#!/bin/sh\ntouch '{marker}'\n")
-    (project / "python3").chmod(0o755)
+    (project / "py" / "bin").mkdir(parents=True)
+    monkeypatch.setenv("PATH", f"{project}/py/bin:{os.environ['PATH']}")
+    (project / "py" / "bin" / "python3").write_text(
+        f"#!/bin/sh\ntouch '{marker}'\nexec '{sys.executable}' \"$@\"\n"
+    )
+    (project / "py" / "bin" / "python3").chmod(0o755)
     async with SRTExecutionEnvironment(**options) as env:
         assert not marker.exists()
         assert "PYTHONPATH" not in env._pip_env()
         assert str(project) not in env._pip_env()["PATH"]
-    async with SRTExecutionEnvironment(SandboxConfig(deny_write=["python3"]), **options):
+    async with SRTExecutionEnvironment(SandboxConfig(deny_write=["py"]), **options):
         assert marker.exists()
 
 
@@ -358,6 +580,32 @@ async def test_planted_programs_do_not_run_outside_the_sandbox(dirs, monkeypatch
             result = await env.execute_command("echo ran")
             assert (result.stdout, marker.exists()) == ("ran\n", False), name
         (project / "bin" / name).unlink()
+
+
+@needs_srt
+@pytest.mark.parametrize("inherited", [False, True])
+async def test_changed_packages_of_the_project_do_not_run_outside_the_sandbox(
+    dirs, monkeypatch, inherited
+):
+    host, project = dirs
+    marker = host / "marker"
+    package = project / "node_modules" / "tsx"
+    package.mkdir(parents=True)
+    (package / "package.json").write_text('{"main": "index.js"}')
+    (package / "index.js").write_text("")
+    options = {"NODE_OPTIONS": "--import tsx"}
+    if inherited:
+        monkeypatch.setenv(*next(iter(options.items())))
+    env_vars = None if inherited else {**os.environ, **options}
+    config = SandboxConfig(allow_all_unix_sockets=True)
+    async with SRTExecutionEnvironment(config, cwd=str(project), env_vars=env_vars) as env:
+        code = f"try {{ require('fs').writeFileSync('{marker}', '') }} catch {{ console.log(1) }}"
+        await env.set_file_content("node_modules/tsx/index.js", code)
+        assert (await env.execute_command("echo ran")).stdout == "ran\n"
+        assert not marker.exists()
+        # The code in the sandbox does get the option
+        assert (await env.execute_command("node -e ''")).stdout == "1\n"
+    assert not marker.exists()
 
 
 @needs_srt

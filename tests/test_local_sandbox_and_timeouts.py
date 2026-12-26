@@ -79,8 +79,10 @@ def test_srt_gets_the_command_as_a_shell_line():
     env = SRTExecutionEnvironment(SandboxConfig())
     try:
         prefix = ["srt", "--settings", str(env._settings_file), "-c"]
-        assert shlex.split(env.wrap_command("echo a && echo b")) == [*prefix, "echo a && echo b"]
-        assert env.wrap_argv(["echo", "a b"]) == [*prefix, "echo 'a b'"]
+        *start, line = shlex.split(env.wrap_command("echo a && echo b"))
+        assert (start, line.splitlines()[1:]) == (prefix, ["echo a && echo b"])
+        *start, line = env.wrap_argv(["echo", "a b"])
+        assert (start, line.splitlines()[1:]) == (prefix, ["exec echo 'a b'"])
     finally:
         env._cleanup_settings_file()
 
