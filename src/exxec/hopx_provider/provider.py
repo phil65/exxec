@@ -1,5 +1,6 @@
 """Hopx execution environment that runs code in cloud VM sandboxes."""
 
+import math
 import shlex
 import time
 from typing import TYPE_CHECKING, Any, Self
@@ -49,6 +50,11 @@ def _get_execution_command(language: Language, script_path: str) -> str:
             return f"python {script_path}"
 
 
+def _limit(timeout: float | None) -> dict[str, int]:
+    """Time limit for `commands.run()`, in whole seconds. Without one, the SDK's applies."""
+    return {} if timeout is None else {"timeout_seconds": max(1, math.ceil(timeout))}
+
+
 class HopxExecutionEnvironment(ExecutionEnvironment):
     """Executes code in a Hopx cloud VM sandbox."""
 
@@ -79,7 +85,7 @@ class HopxExecutionEnvironment(ExecutionEnvironment):
             template_id: Hopx template ID (alternative to template name)
             timeout: Sandbox lifetime in seconds (auto-kill timeout)
             default_command_timeout: Default timeout for command execution in seconds.
-                If None, commands run without timeout unless explicitly specified.
+                If None, the limit of the Hopx SDK applies (120 seconds).
             keep_alive: Keep sandbox running after execution
             language: Programming language to use
             cwd: Working directory for the sandbox
@@ -206,6 +212,7 @@ class HopxExecutionEnvironment(ExecutionEnvironment):
                 command,
                 env=self.get_env(),
                 working_dir=self.cwd or "/workspace",
+                **_limit(self.default_command_timeout),
             )
             execution_result, error_info = parse_output(result.stdout, result.exit_code)
             stdout = strip_result_line(result.stdout)
@@ -246,11 +253,10 @@ class HopxExecutionEnvironment(ExecutionEnvironment):
         try:
             run_kwargs: dict[str, Any] = {
                 "working_dir": self.cwd or "/workspace",
+                **_limit(effective_timeout),
             }
             if self.get_env():
                 run_kwargs["env"] = self.get_env()
-            if effective_timeout is not None:
-                run_kwargs["timeout_seconds"] = int(effective_timeout)
             result = await sandbox.commands.run(command, **run_kwargs)
             success = result.exit_code == 0
             return ExecutionResult(
@@ -280,6 +286,7 @@ class HopxExecutionEnvironment(ExecutionEnvironment):
                 command,
                 env=self.get_env(),
                 working_dir=self.cwd or "/workspace",
+                **_limit(self.default_command_timeout),
             )
             if result.stdout:
                 yield OutputEvent(process_id=process_id, data=result.stdout, stream="stdout")
@@ -313,11 +320,10 @@ class HopxExecutionEnvironment(ExecutionEnvironment):
         try:
             run_kwargs: dict[str, Any] = {
                 "working_dir": self.cwd or "/workspace",
+                **_limit(effective_timeout),
             }
             if self.get_env():
                 run_kwargs["env"] = self.get_env()
-            if effective_timeout is not None:
-                run_kwargs["timeout_seconds"] = int(effective_timeout)
             result = await sandbox.commands.run(command, **run_kwargs)
 
             if result.stdout:
