@@ -2,6 +2,11 @@
 
 import re
 import shlex
+from typing import TYPE_CHECKING
+
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 
 TIMEOUT_EXIT_CODE = 124
@@ -11,6 +16,20 @@ KILL_AFTER = 2
 """Seconds a command gets to end after TERM."""
 
 _ENV_VAR_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def check_env_names(env: Iterable[str]) -> None:
+    """Check that variables can be exported by a POSIX shell.
+
+    Args:
+        env: Environment variable names (or a mapping with them as keys)
+
+    Raises:
+        ValueError: If a name is not a valid identifier
+    """
+    if invalid := [name for name in env if not _ENV_VAR_NAME.fullmatch(name)]:
+        msg = f"Invalid environment variable names: {', '.join(invalid)}"
+        raise ValueError(msg)
 
 
 def build_command_line(command: str, args: list[str] | None) -> str:
@@ -53,10 +72,7 @@ def build_remote_command_line(
     if cwd:
         parts.append(f"cd {shlex.quote(cwd)} || exit")
     if env:
-        invalid = [name for name in env if not _ENV_VAR_NAME.match(name)]
-        if invalid:
-            msg = f"Invalid environment variable names: {', '.join(invalid)}"
-            raise ValueError(msg)
+        check_env_names(env)
         assignments = " ".join(f"{name}={shlex.quote(value)}" for name, value in env.items())
         parts.append(f"export {assignments} || exit")
     parts.append(command_line)

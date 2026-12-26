@@ -244,7 +244,8 @@ class LocalPtyProcessHandle(ProcessHandle):
         try:
             _set_window_size(master_fd, size)
             process = await asyncio.create_subprocess_exec(
-                sys.executable,
+                # Not the one of a virtual environment, which a sandbox may write to
+                getattr(sys, "_base_executable", None) or sys.executable,
                 "-I",
                 "-S",
                 "-c",
