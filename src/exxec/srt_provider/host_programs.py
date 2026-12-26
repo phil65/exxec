@@ -13,7 +13,7 @@ import subprocess
 from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
-from exxec.srt_provider.writable_area import places
+from exxec.srt_provider.writable_area import linked_files, places
 
 
 if TYPE_CHECKING:
@@ -54,6 +54,11 @@ _PIP_VARIABLES = (
 _FILE_VARIABLES = ("TMPDIR", "TEMP", "TMP", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS")
 _PIP_TARGETS = ("PIP_TARGET", "PIP_PREFIX", "PIP_ROOT", "PIP_LOG")
 """Settings with places that pip only writes to."""
+
+_PIP_PARTS = (
+    *("*.pth", "_virtualenv.py", "sitecustomize.py", "usercustomize.py"),
+    *(f"{name}/**/*.py" for name in ("pip", "setuptools", "_distutils_hack", "wheel")),
+)
 
 _PROBE = """\
 import json, os, site, sys
@@ -207,6 +212,7 @@ def check_programs(env: Mapping[str, str], area: WritableArea) -> None:
     """
     path = env.get("PATH", os.defpath)
     safe_path = _search_paths(env, area).get("PATH", os.defpath)
+    linked = {}
     for program in SRT_PROGRAMS:
         if (found := shutil.which(program, path=path)) is None:
             continue
@@ -215,6 +221,7 @@ def check_programs(env: Mapping[str, str], area: WritableArea) -> None:
         file = Path(safe or found)
         folder = _node_package_folder(file)
         if safe and not area.contains(file) and not (folder and area.reaches(folder)):
+            linked |= linked_files(_program_files(file))
             continue
         protect = [str(path) for path in (file.parent, folder) if path and area.reaches(path)]
         if folder and file.parent.is_relative_to(folder):
@@ -224,6 +231,66 @@ def check_programs(env: Mapping[str, str], area: WritableArea) -> None:
             f"it loads: {file}. Install it elsewhere, or add to `deny_write`: {', '.join(protect)}"
         )
         raise RuntimeError(msg)
+    if link := area.find_link(linked):
+        msg = (
+            f"{link[0]} runs outside the sandbox, but code in the sandbox can change it: {link[1]} "
+            "is the same file (a hard link). Install it with npm, which copies files (pnpm and bun "
+            f"don't), or add to `deny_write`: {_packages_folder(link[1])}"
+        )
+        raise RuntimeError(msg)
+
+
+def _packages_folder(file: Path) -> Path:
+    """The `node_modules` or site-packages that a file belongs to, else its own folder."""
+    folders = (p for p in reversed(file.parents) if p.name in {"node_modules", "site-packages"})
+    return next(folders, file.parent)
+
+
+def _program_files(program: Path) -> Iterator[Path]:
+    """A program and, if it's written for Node, the files of its package and what that needs."""
+    file = program.resolve()
+    yield file
+    if (target := _wrapped_script(file)) is not None:
+        file = target
+    if _node_package_folder(file) is None:
+        return
+    packages = [_package_of(file)]
+    for package in packages:  # grows meanwhile
+        if package is None:
+            continue
+        # Not all files: pnpm shares equal ones, like licences, between other packages, too
+        yield from (path for path in package.rglob("*") if _is_code(path))
+        try:
+            data = json.loads((package / "package.json").read_bytes())
+        except OSError, ValueError:
+            continue
+        for name in {**data.get("dependencies", {}), **data.get("optionalDependencies", {})}:
+            found = (parent / "node_modules" / name for parent in (package, *package.parents))
+            if (folder := next(filter(Path.is_dir, found), None)) is not None:
+                needed = folder.resolve()
+                if needed not in packages:
+                    packages.append(needed)
+
+
+def _is_code(path: Path) -> bool:
+    if path.suffix:
+        return path.suffix in {".js", ".cjs", ".mjs", ".json", ".node", ".wasm"}
+    return os.access(path, os.X_OK)
+
+
+def _package_of(file: Path) -> Path | None:
+    return next((parent for parent in file.parents if (parent / "package.json").is_file()), None)
+
+
+def _wrapped_script(program: Path) -> Path | None:
+    """The script that a shell script made by pnpm starts."""
+    try:
+        with program.open("rb") as stream:
+            text = stream.read(20_000) if stream.read(2) == b"#!" else b""
+    except OSError:
+        return None
+    match = re.search(rb'^\s*exec node +"\$basedir/([^"$]+)"', text, re.MULTILINE)
+    return (program.parent / os.fsdecode(match[1])).resolve() if match else None
 
 
 def _node_package_folder(program: Path) -> Path | None:
@@ -238,7 +305,7 @@ def _node_package_folder(program: Path) -> Path | None:
         return None
     if not is_script and file.suffix not in {".js", ".cjs", ".mjs"}:
         return None
-    return next((parent for parent in file.parents if (parent / "package.json").is_file()), None)
+    return _package_of(file)
 
 
 def check_python(python: str, area: WritableArea, env: Mapping[str, str], *, trusted: bool) -> bool:
@@ -281,7 +348,22 @@ def check_python(python: str, area: WritableArea, env: Mapping[str, str], *, tru
             "packages yourself"
         )
         raise RuntimeError(msg)
+    if not trusted and (link := area.find_link(linked_files(_pip_files(directories)))):
+        msg = (
+            f"{python} would run outside the sandbox, but code in the sandbox can change "
+            f"{link[0]}: {link[1]} is the same file (a hard link, as uv makes them). Add to "
+            f"`deny_write`: {_packages_folder(link[1])}"
+        )
+        raise RuntimeError(msg)
     return not any(area.reaches(directory) for directory in user)
+
+
+def _pip_files(directories: Sequence[str]) -> Iterator[Path]:
+    """What `python -m pip` loads from site-packages: at every start, and to build packages."""
+    for directory in map(Path, directories):
+        if directory.name in {"site-packages", "dist-packages"}:
+            for pattern in _PIP_PARTS:
+                yield from directory.glob(pattern)
 
 
 def check_requirements(requirements: Sequence[str], area: WritableArea) -> None:

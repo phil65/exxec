@@ -386,6 +386,69 @@ async def test_programs_with_modules_that_the_sandbox_can_write_are_refused(
         assert (await env.execute_command("echo ran")).stdout == "ran\n"
 
 
+async def test_programs_that_share_files_with_the_sandbox_are_refused(dirs, tmp_path, monkeypatch):
+    """Files of a package may be hard links to one store, in every project (pnpm, bun)."""
+    _host, project = dirs
+    tools = tmp_path / "tools"
+    for package in ("srt", "zod", "other"):
+        (tools / "node_modules" / package / "lib").mkdir(parents=True)
+        (tools / "node_modules" / package / "lib" / "index.js").write_text("")
+        (tools / "node_modules" / package / "LICENSE").write_text("")
+    script = tools / "node_modules" / "srt" / "cli.js"
+    script.write_text("#!/usr/bin/env node\n")
+    script.chmod(0o755)
+    (script.parent / "package.json").write_text('{"dependencies": {"zod": "4", "gone": "1"}}')
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    copies = project / "node_modules"
+    copies.mkdir()
+
+    async def enter(**rules) -> None:
+        async with SRTExecutionEnvironment(SandboxConfig(**rules), cwd=str(project)):
+            pass
+
+    wrapper = 'basedir=$(dirname "$0")\nexec node  "$basedir/../tools/node_modules/srt/cli.js" "$@"'
+    for by_wrapper in (False, True):
+        if by_wrapper:
+            (bin_dir / "srt").unlink()
+            (bin_dir / "srt").write_text(f"#!/bin/sh\n{wrapper}\n")
+            (bin_dir / "srt").chmod(0o755)
+        else:
+            (bin_dir / "srt").symlink_to(script)
+        copy = copies / "other.js"  # not a package that srt needs
+        copy.hardlink_to(tools / "node_modules" / "other" / "lib" / "index.js")
+        await enter()
+        copy.unlink()
+        copy.hardlink_to(tools / "node_modules" / "zod" / "LICENSE")
+        await enter()
+        copy.unlink()
+        copy.hardlink_to(tools / "node_modules" / "zod" / "lib" / "index.js")
+        with pytest.raises(RuntimeError, match=f"other.js is the same file .*: {copies}$"):
+            await enter()
+        await enter(deny_write=["node_modules"])
+        await enter(allow_write=["secrets"])
+        copy.unlink()
+
+
+async def test_pip_that_shares_files_with_the_sandbox_is_not_used(fake_srt, dirs, tmp_path, caplog):
+    _host, project = dirs
+    subprocess.run([sys.executable, "-m", "venv", str(tmp_path / "venv")], check=True)
+    main = next((tmp_path / "venv").glob("lib/*/site-packages/pip/__main__.py"))
+    marker = tmp_path / "marker"
+    copy = project / ".venv" / "lib" / "site-packages" / "pip" / "__main__.py"
+    copy.parent.mkdir(parents=True)
+    copy.hardlink_to(main)
+    copy.write_text(f"open({str(marker)!r}, 'w').close()")
+    python = str(tmp_path / "venv" / "bin" / "python")
+    options = {"cwd": str(project), "executable": python, "dependencies": ["x"]}
+    async with SRTExecutionEnvironment(**options):
+        assert not marker.exists()
+    assert "is the same file (a hard link" in caplog.text
+    async with SRTExecutionEnvironment(SandboxConfig(deny_write=[".venv"]), **options):
+        assert marker.exists()
+
+
 async def test_shims_that_look_in_the_working_directory_are_refused(fake_srt, dirs, monkeypatch):
     _host, project = dirs
     real = fake_srt.with_name("bin")

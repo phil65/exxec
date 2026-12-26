@@ -1,5 +1,6 @@
 """Sandboxed execution environment using Anthropic's sandbox-runtime."""
 
+import asyncio
 import atexit
 import errno
 import os
@@ -77,7 +78,8 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
     uses and pip are therefore looked up without directories of `PATH` that are writable
     in the sandbox, only get the environment variables they are known to need, and are
     refused if a folder they load modules from is writable (`node_modules`, site-packages,
-    a project installed in editable mode). The code itself gets all variables. This doesn't
+    a project installed in editable mode) or shares files with one, as pnpm, bun and uv make
+    them (hard links to one store). The code itself gets all variables. This doesn't
     protect programs that others run later: keep a virtual environment inside the project
     out of reach, e.g. with `deny_write=[".venv"]`.
     """
@@ -132,7 +134,7 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         Raises:
             RuntimeError: If a program for the sandbox is only found where the sandbox may write
         """
-        self._check_host_programs()
+        await asyncio.to_thread(self._check_host_programs)
         return await super().__aenter__()
 
     @property
