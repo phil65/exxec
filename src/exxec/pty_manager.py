@@ -184,6 +184,12 @@ class BasePtyManager:
         """List all active PTY sessions."""
         return list(self._sessions.values())
 
+    async def cleanup(self) -> None:
+        """Kill all active PTY sessions."""
+        from exxec.process_manager import run_all
+
+        await run_all([self.kill(pty_id) for pty_id in list(self._sessions)])
+
     @abstractmethod
     async def create(
         self,

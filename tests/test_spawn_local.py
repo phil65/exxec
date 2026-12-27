@@ -3,6 +3,7 @@
 import asyncio
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import textwrap
@@ -301,15 +302,32 @@ async def test_pty_concurrent_writes_all_arrive_unmixed(tmp_path: Path) -> None:
 
 
 @posix_only
-@pytest.mark.parametrize(("signal", "exit_code"), [("PIPE", 141), ("XFSZ", 153)])
-async def test_pty_program_starts_with_default_signal_actions(signal: str, exit_code: int) -> None:
-    command = f"kill -s {signal} $$; echo survived"
+@pytest.mark.parametrize(("sig", "exit_code"), [("PIPE", 141), ("XFSZ", 153)])
+async def test_pty_program_starts_with_default_signal_actions(sig: str, exit_code: int) -> None:
+    command = f"kill -s {sig} $$; echo survived"
     async with (
         LocalExecutionEnvironment() as env,
         await env.spawn(command, pty=PtySize()) as handle,
     ):
         assert await read_all(handle) == b""
         assert await handle.wait() == exit_code
+
+
+@posix_only
+async def test_pty_program_restores_sighup_when_host_ignores_it() -> None:
+    """PTY children restore SIGHUP=SIG_DFL even when the host ignores SIGHUP."""
+    previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        async with LocalExecutionEnvironment() as env:
+            async with await env.spawn("kill -s HUP $$; echo survived", pty=PtySize()) as handle:
+                assert await read_all(handle) == b""
+                assert await handle.wait() == 129  # noqa: PLR2004
+            handle = await env.spawn("sleep", ["30"], pty=PtySize())
+            async with handle:
+                await asyncio.sleep(0.2)
+                assert await handle.kill(grace=1.0, signal="HUP") == 129  # noqa: PLR2004
+    finally:
+        signal.signal(signal.SIGHUP, previous)
 
 
 @posix_only

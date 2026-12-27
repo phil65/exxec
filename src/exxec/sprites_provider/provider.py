@@ -193,29 +193,27 @@ class SpritesExecutionEnvironment(ExecutionEnvironment):
 
         return self
 
-    async def __aexit__(
+    async def _close_sandbox(
         self,
         exc_type: type[BaseException] | None,
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
-        """Cleanup sprite."""
-        try:
-            if self.sprite is not None:
-                sprite, self.sprite = self.sprite, None
-                if not self.keep_alive and self._auto_created:
-                    try:
-                        await _run_in_thread(sprite.delete)
-                    except Exception:
-                        logger.warning("Failed to delete Sprite", exc_info=True)
-            if self.sprites_client is not None:
-                client, self.sprites_client = self.sprites_client, None
+        """Delete the sprite (if auto-created) and close the client."""
+        self._pty_manager = None
+        if self.sprite is not None:
+            sprite, self.sprite = self.sprite, None
+            if not self.keep_alive and self._auto_created:
                 try:
-                    await _run_in_thread(client.close)
+                    await _run_in_thread(sprite.delete)
                 except Exception:
-                    logger.warning("Failed to close Sprites client", exc_info=True)
-        finally:
-            await super().__aexit__(exc_type, exc_val, exc_tb)
+                    logger.warning("Failed to delete Sprite", exc_info=True)
+        if self.sprites_client is not None:
+            client, self.sprites_client = self.sprites_client, None
+            try:
+                await _run_in_thread(client.close)
+            except Exception:
+                logger.warning("Failed to close Sprites client", exc_info=True)
 
     async def _run_command_async(self, *args: str, **kwargs: Any) -> Any:
         """Run a sprite command in a thread."""

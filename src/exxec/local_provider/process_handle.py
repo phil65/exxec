@@ -43,6 +43,7 @@ EOT = b"\x04"
 _CTTY_HELPER = """\
 import fcntl, os, signal, sys, termios
 fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
 signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
 try:
@@ -53,8 +54,9 @@ except OSError as error:
 """
 """Run in the child (already a session leader): make stdin's tty the controlling terminal.
 
-Python ignores SIGPIPE and SIGXFSZ at startup and an ignored signal stays ignored after
-`exec`, so both get their default action back for the target program.
+Python ignores SIGPIPE and SIGXFSZ at startup, and the host may have ignored SIGHUP
+(e.g. under nohup or a background service); ignored signals stay ignored after `exec`,
+so all three get their default action back for the target program.
 """
 
 

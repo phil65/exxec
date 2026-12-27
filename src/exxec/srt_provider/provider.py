@@ -1,7 +1,6 @@
 """Sandboxed execution environment using Anthropic's sandbox-runtime."""
 
 import asyncio
-import atexit
 import errno
 import os
 from pathlib import Path
@@ -9,6 +8,7 @@ import shlex
 import shutil
 import sys
 from typing import TYPE_CHECKING, Any, Self
+import weakref
 
 from exxec.command_line import build_command_line, check_env_names
 from exxec.local_provider import LocalExecutionEnvironment
@@ -21,6 +21,7 @@ from exxec_config import SandboxConfig
 
 if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
+    from types import TracebackType
 
     from upathtools.filesystems.sandbox_filesystems import SRTFS
 
@@ -48,6 +49,11 @@ import runpy
 runpy.run_module("pip", run_name="__main__", alter_sys=True)
 """
 """`python -m pip` without the working directory on the import path."""
+
+
+def _unlink_settings_file(path: Path) -> None:
+    """Remove a temporary srt settings file if it still exists."""
+    path.unlink(missing_ok=True)
 
 
 class SRTExecutionEnvironment(LocalExecutionEnvironment):
@@ -126,7 +132,9 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         self._programs_checked = False
         self._user_site = True
         self._settings_file = self._create_settings_file()
-        atexit.register(self._cleanup_settings_file)
+        self._settings_finalizer = weakref.finalize(
+            self, _unlink_settings_file, self._settings_file
+        )
 
     async def __aenter__(self) -> Self:
         """Enter the environment.
@@ -134,8 +142,25 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         Raises:
             RuntimeError: If a program for the sandbox is only found where the sandbox may write
         """
+        if not self._settings_file.exists():
+            self._settings_file = self._create_settings_file()
+            self._settings_finalizer = weakref.finalize(
+                self, _unlink_settings_file, self._settings_file
+            )
         await asyncio.to_thread(self._check_host_programs)
         return await super().__aenter__()
+
+    async def _close_sandbox(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        """End running processes, remove temp packages and delete the settings file."""
+        try:
+            await super()._close_sandbox(exc_type, exc_val, exc_tb)
+        finally:
+            self._cleanup_settings_file()
 
     @property
     def _writable_area(self) -> WritableArea:
@@ -264,8 +289,8 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
 
     def _cleanup_settings_file(self) -> None:
         """Remove temporary settings file."""
-        if self._settings_file.exists():
-            self._settings_file.unlink()
+        self._settings_finalizer()
+        self._settings_file.unlink(missing_ok=True)
 
     def _inner_env(self) -> dict[str, str]:
         """Environment variables for the code in the sandbox."""

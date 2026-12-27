@@ -228,22 +228,26 @@ class HopxPtyManager(BasePtyManager):
         Returns:
             True if killed successfully, False if not found
         """
-        session = self._hopx_sessions.get(pty_id)
+        session = self._hopx_sessions.pop(pty_id, None)
         if not session:
             return False
+        self._sessions.pop(pty_id, None)
 
         try:
             if session._reader_task and not session._reader_task.done():
                 session._reader_task.cancel()
-            if session.ws:
-                await session.ws.close()
-            session.info.status = "exited"
+                with contextlib.suppress(asyncio.CancelledError):
+                    await session._reader_task
         except Exception:  # noqa: BLE001
             pass
 
-        del self._hopx_sessions[pty_id]
-        del self._sessions[pty_id]
+        try:
+            if session.ws:
+                await session.ws.close()
+        except Exception:  # noqa: BLE001
+            pass
 
+        session.info.status = "exited"
         return True
 
     async def get_info(self, pty_id: str) -> PtyInfo | None:

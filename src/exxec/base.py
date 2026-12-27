@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from exxec.models import ExecutionResult, ServerInfo
     from exxec.pep723 import ScriptMetadata
     from exxec.process_handle import ProcessHandle
-    from exxec.pty_manager import PtyManagerProtocol, PtySize
+    from exxec.pty_manager import BasePtyManager, PtyManagerProtocol, PtySize
     from exxec.spawn_pty_manager import SpawnPtyManager
 
 
@@ -116,6 +116,7 @@ class ExecutionEnvironment(ABC):
         self.default_command_timeout = default_command_timeout
         self._process_manager: ProcessManagerProtocol | None = None
         self._spawn_pty_manager: SpawnPtyManager | None = None
+        self._pty_manager: BasePtyManager | None = None
         self._os_type: OSType | None = None
         self._lifespan_entered = False
 
@@ -202,10 +203,16 @@ class ExecutionEnvironment(ABC):
         from exxec.process_manager import BaseProcessManager
 
         try:
-            if isinstance(self._process_manager, BaseProcessManager):
-                await self._process_manager.cleanup()
-            if self._spawn_pty_manager is not None:
-                await self._spawn_pty_manager.cleanup()
+            try:
+                if isinstance(self._process_manager, BaseProcessManager):
+                    await self._process_manager.cleanup()
+            finally:
+                try:
+                    if self._spawn_pty_manager is not None:
+                        await self._spawn_pty_manager.cleanup()
+                finally:
+                    if self._pty_manager is not None:
+                        await self._pty_manager.cleanup()
         finally:
             try:
                 await self._close_sandbox(exc_type, exc_val, exc_tb)
