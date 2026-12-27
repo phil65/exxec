@@ -182,10 +182,10 @@ async def test_srt_exiting_cleans_settings_file_and_releases_instance():
         settings_path = env._settings_file
         ref = weakref.ref(env)
         assert settings_path.exists()
-    assert not settings_path.exists()
     del env
     gc.collect()
     assert ref() is None
+    assert not settings_path.exists()
 
 
 def test_srt_unentered_instance_releases_settings_file_on_gc():

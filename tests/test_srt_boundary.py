@@ -1,5 +1,6 @@
 """SRT environment: file methods, scripts and spawned processes stay within the sandbox rules."""
 
+import asyncio
 import gc
 import json
 import os
@@ -12,6 +13,7 @@ import tempfile
 import pytest
 
 from exxec import PtySize
+from exxec.local_provider import provider as local_provider
 from exxec.pep723 import DependencyError, ScriptError
 from exxec.srt_provider import SRTExecutionEnvironment
 from exxec.srt_provider.host_programs import check_requirements
@@ -124,16 +126,33 @@ async def test_environment_works_after_leaving_it(fake_srt, dirs):
         inside = fake_srt.read_text()
         assert '"secrets"' in inside
         fake_srt.unlink()
-    left = env._settings_file
-    assert not left.exists()
     assert (await env.execute_command("echo outer")).stdout == "outer\n"
     assert fake_srt.read_text() == inside  # the same rules as before
     assert await env.get_fs()._exists("secrets/key")
-    again = env._settings_file
-    assert again.exists()
+    settings_file = env._settings_file
     del env
     gc.collect()
-    assert not again.exists()
+    assert not settings_file.exists()
+
+
+async def test_leaving_while_a_command_starts_keeps_its_settings(fake_srt, dirs, monkeypatch):
+    """Such a process isn't known yet, so leaving the environment doesn't end it."""
+    _host, project = dirs
+    env = SRTExecutionEnvironment(cwd=str(project))
+    starting, left = asyncio.Event(), asyncio.Event()
+
+    async def create_shell_process(*args, **kwargs):
+        starting.set()
+        await left.wait()
+        return await original(*args, **kwargs)
+
+    original = local_provider.create_shell_process
+    monkeypatch.setattr(local_provider, "create_shell_process", create_shell_process)
+    async with env:
+        command = asyncio.create_task(env.execute_command("echo done"))
+        await starting.wait()
+    left.set()
+    assert (await command).stdout == "done\n"
 
 
 @pytest.mark.parametrize("kwargs", [{}, {"env": {"A": "1"}}])
@@ -150,8 +169,7 @@ async def test_spawned_process_keeps_the_settings_file(fake_srt, dirs, kwargs, p
     async with handle:
         output = b"".join([chunk async for chunk in handle.output()])
         assert (output.strip(), await handle.wait()) == (b"spawned", 0)
-    del handle
-    gc.collect()
+    gc.collect()  # the closed handle doesn't keep it
     assert not settings_file.exists()
 
 

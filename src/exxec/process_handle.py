@@ -117,7 +117,7 @@ class ProcessHandle(ABC):
         self._wait_task: asyncio.Task[int] | None = None
         self._closed = False
         self._environment: object = None
-        """Kept alive as long as the handle, if the process needs something of it."""
+        """Kept alive until the handle is closed, if the process needs something of it."""
 
     @property
     def is_pty(self) -> bool:
@@ -226,6 +226,7 @@ class ProcessHandle(ABC):
                 await self.kill(signal="HUP" if self.is_pty else "TERM")
         finally:
             await self._release()
+        self._environment = None  # not if ending the process was cancelled: it may still run
 
     async def __aenter__(self) -> Self:
         return self
