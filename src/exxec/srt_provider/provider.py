@@ -1,7 +1,6 @@
 """Sandboxed execution environment using Anthropic's sandbox-runtime."""
 
 import asyncio
-import atexit
 import errno
 import os
 from pathlib import Path
@@ -9,6 +8,7 @@ import shlex
 import shutil
 import sys
 from typing import TYPE_CHECKING, Any, Self
+import weakref
 
 from exxec.command_line import build_command_line, check_env_names
 from exxec.local_provider import LocalExecutionEnvironment
@@ -48,6 +48,11 @@ import runpy
 runpy.run_module("pip", run_name="__main__", alter_sys=True)
 """
 """`python -m pip` without the working directory on the import path."""
+
+
+def _unlink_settings_file(path: Path) -> None:
+    """Remove a temporary srt settings file if it still exists."""
+    path.unlink(missing_ok=True)
 
 
 class SRTExecutionEnvironment(LocalExecutionEnvironment):
@@ -126,7 +131,10 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         self._programs_checked = False
         self._user_site = True
         self._settings_file = self._create_settings_file()
-        atexit.register(self._cleanup_settings_file)
+        # Not on leaving: a command may just be starting, and srt has to find its rules
+        self._settings_finalizer = weakref.finalize(
+            self, _unlink_settings_file, self._settings_file
+        )
 
     async def __aenter__(self) -> Self:
         """Enter the environment.
@@ -204,7 +212,9 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
             ValueError: If an environment variable name is not a valid identifier
         """
         if not cwd and not env:
-            return await super().spawn(command, args, pty=pty)
+            handle = await super().spawn(command, args, pty=pty)
+            handle._environment = self  # srt has yet to read the settings file
+            return handle
         lines: list[str] = []
         if cwd:
             directory = Path(self.cwd or ".").absolute() / cwd
@@ -222,7 +232,9 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         if values:
             lines.append(f"unset {' '.join(values)}")
         lines.append(build_command_line(command, args))
-        return await super().spawn("\n".join(lines), env=values, pty=pty)
+        handle = await super().spawn("\n".join(lines), env=values, pty=pty)
+        handle._environment = self
+        return handle
 
     def get_fs(self) -> SRTFS:
         """Get a filesystem whose operations run as commands of this environment.
@@ -264,8 +276,7 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
 
     def _cleanup_settings_file(self) -> None:
         """Remove temporary settings file."""
-        if self._settings_file.exists():
-            self._settings_file.unlink()
+        self._settings_finalizer()
 
     def _inner_env(self) -> dict[str, str]:
         """Environment variables for the code in the sandbox."""
@@ -293,12 +304,20 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         return {**env, **{f"{_INNER_PREFIX}{k}": v for k, v in others.items()}, _RESTORE: restore}
 
     def wrap_command(self, command: str) -> str:
-        """Wrap command with srt sandbox."""
+        """Wrap command with srt sandbox.
+
+        The result names the settings file, which is deleted with the environment object: keep
+        a reference to that while the command runs. Without the file srt refuses to start, but
+        versions before 0.0.56 run the command without the `deny_read` rules.
+        """
         # `-c`: srt takes a positional argument as a program name, not as a shell line
         return shlex.join(self._srt_argv(command))
 
     def wrap_argv(self, argv: list[str]) -> list[str]:
-        """Wrap a program invocation with srt sandbox."""
+        """Wrap a program invocation with srt sandbox.
+
+        As with `wrap_command()`, keep the environment object while the program runs.
+        """
         return self._srt_argv(f"exec {shlex.join(argv)}")
 
     def _srt_argv(self, line: str) -> list[str]:

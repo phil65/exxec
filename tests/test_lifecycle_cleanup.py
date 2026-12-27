@@ -2,10 +2,12 @@
 
 import asyncio
 import contextlib
+import gc
 from pathlib import Path
 import sys
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
+import weakref
 
 import pytest
 
@@ -13,12 +15,16 @@ from exxec import (
     BeamExecutionEnvironment,
     DockerExecutionEnvironment,
     E2bExecutionEnvironment,
+    HopxExecutionEnvironment,
     LocalExecutionEnvironment,
     MicrosandboxExecutionEnvironment,
     ModalExecutionEnvironment,
+    SpritesExecutionEnvironment,
     SshExecutionEnvironment,
     VercelExecutionEnvironment,
 )
+from exxec.pty_manager import PtyInfo
+from exxec.sprites_provider.pty_manager import SpritesPtySession
 from exxec.srt_provider import SRTExecutionEnvironment
 
 
@@ -69,7 +75,8 @@ async def test_failed_cleanup_still_exits_the_lifespan():
 
 
 @pytest.mark.parametrize(
-    "provider", ["beam", "docker", "e2b", "microsandbox", "modal", "ssh", "vercel"]
+    "provider",
+    ["beam", "docker", "e2b", "hopx", "microsandbox", "modal", "sprites", "ssh", "vercel"],
 )
 async def test_processes_end_before_their_sandbox(provider: str):
     """Ending a process takes calls to the sandbox; if they fail, it still has to go.
@@ -100,12 +107,20 @@ async def test_processes_end_before_their_sandbox(provider: str):
         case "e2b":
             env = E2bExecutionEnvironment()
             env.sandbox = SimpleNamespace(kill=end_async)
+        case "hopx":
+            env = HopxExecutionEnvironment()
+            env.sandbox = SimpleNamespace(kill=end_async)
         case "microsandbox":
             env = MicrosandboxExecutionEnvironment()
             env.sandbox = SimpleNamespace(stop=end_async)
         case "modal":
             env = ModalExecutionEnvironment()
             env.sandbox = SimpleNamespace(terminate=SimpleNamespace(aio=end_async))
+        case "sprites":
+            env = SpritesExecutionEnvironment()
+            env._auto_created = True
+            env.sprite = SimpleNamespace(delete=end)
+            env.sprites_client = SimpleNamespace(close=lambda: None)
         case "ssh":
             env = SshExecutionEnvironment("localhost", "user", cwd="/work")
             env.connection = SimpleNamespace()
@@ -160,3 +175,95 @@ def test_srt_settings_file_does_not_leak_an_fd():
     for env in envs:
         env._cleanup_settings_file()
     assert after == before
+
+
+async def test_srt_exiting_cleans_settings_file_and_releases_instance():
+    async with SRTExecutionEnvironment() as env:
+        settings_path = env._settings_file
+        ref = weakref.ref(env)
+        assert settings_path.exists()
+    del env
+    gc.collect()
+    assert ref() is None
+    assert not settings_path.exists()
+
+
+def test_srt_unentered_instance_releases_settings_file_on_gc():
+    env = SRTExecutionEnvironment()
+    settings_path = env._settings_file
+    ref = weakref.ref(env)
+    assert settings_path.exists()
+    del env
+    gc.collect()
+    assert ref() is None
+    assert not settings_path.exists()
+
+
+async def test_hopx_aexit_cleans_pty_sessions_before_sandbox():
+    events: list[str] = []
+
+    async def iter_output(_ws: Any) -> AsyncIterator[dict[str, Any]]:
+        await asyncio.Event().wait()
+        yield {}
+
+    class FakeWs:
+        async def close(self) -> None:
+            events.append("pty_close")
+
+    async def connect() -> FakeWs:
+        return FakeWs()
+
+    async def kill_sandbox() -> None:
+        events.append("sandbox_close")
+
+    hopx = HopxExecutionEnvironment(lifespan_handler=_lifespan(events))
+    await hopx.lifespan_handler.__aenter__()  # type: ignore[union-attr]
+    hopx._lifespan_entered = True
+    hopx.sandbox = SimpleNamespace(  # type: ignore[assignment]
+        sandbox_id="sb",
+        kill=kill_sandbox,
+        terminal=SimpleNamespace(connect=connect, iter_output=iter_output),
+    )
+    pty = hopx.get_pty_manager()
+    info = await pty.create()
+    session = pty._hopx_sessions[info.id]
+    assert session._reader_task is not None
+    await hopx.__aexit__(None, None, None)
+    assert session._reader_task.done()
+    assert await pty.list_sessions() == []
+    assert events == ["enter", "pty_close", "sandbox_close", "exit"]
+
+
+async def test_sprites_aexit_cleans_pty_sessions_before_sandbox():
+    events: list[str] = []
+
+    class FakeWsCmd:
+        async def wait(self) -> None:
+            await asyncio.Event().wait()
+
+        async def close(self) -> None:
+            events.append("pty_close")
+
+    sprites = SpritesExecutionEnvironment(lifespan_handler=_lifespan(events))
+    await sprites.lifespan_handler.__aenter__()  # type: ignore[union-attr]
+    sprites._lifespan_entered = True
+    sprites._auto_created = True
+    sprites.sprite = SimpleNamespace(  # type: ignore[assignment]
+        name="s", delete=lambda: events.append("sprite_delete")
+    )
+    sprites.sprites_client = SimpleNamespace(  # type: ignore[assignment]
+        close=lambda: events.append("client_close")
+    )
+    pty = sprites.get_pty_manager()
+    session = SpritesPtySession(
+        info=PtyInfo(id="p1", pid=0, command="sh"),
+        sprite=sprites.sprite,
+        ws_cmd=FakeWsCmd(),
+    )
+    session._reader_task = asyncio.create_task(pty._read_loop(session))
+    pty._sessions["p1"] = session.info
+    pty._sprites_sessions["p1"] = session
+    await sprites.__aexit__(None, None, None)
+    assert session._reader_task.done()
+    assert await pty.list_sessions() == []
+    assert events == ["enter", "pty_close", "sprite_delete", "client_close", "exit"]

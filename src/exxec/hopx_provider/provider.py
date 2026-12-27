@@ -166,22 +166,20 @@ class HopxExecutionEnvironment(ExecutionEnvironment):
 
         return self
 
-    async def __aexit__(
+    async def _close_sandbox(
         self,
         exc_type: type[BaseException] | None,
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
-        """Cleanup sandbox."""
-        try:
-            if self.sandbox is not None and not self.keep_alive:
-                sandbox, self.sandbox = self.sandbox, None
-                try:
-                    await sandbox.kill()
-                except Exception:
-                    logger.warning("Failed to kill Hopx sandbox", exc_info=True)
-        finally:
-            await super().__aexit__(exc_type, exc_val, exc_tb)
+        """Stop the sandbox."""
+        self._pty_manager = None
+        if self.sandbox is not None and not self.keep_alive:
+            sandbox, self.sandbox = self.sandbox, None
+            try:
+                await sandbox.kill()
+            except Exception:
+                logger.warning("Failed to kill Hopx sandbox", exc_info=True)
 
     def get_fs(self) -> HopXFS:
         """Return a HopXFS instance for the sandbox."""
