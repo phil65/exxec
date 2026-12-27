@@ -1,5 +1,6 @@
 """SRT environment: file methods, scripts and spawned processes stay within the sandbox rules."""
 
+import gc
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,7 @@ FAKE_SRT = """\
 #!/bin/sh
 # srt --settings FILE -c COMMAND, without a sandbox: records how srt was started
 [ "$1 $3" = "--settings -c" ] || exit 99
+[ -f "$2" ] || { echo "$2 does not exist" >&2; exit 1; }
 { pwd; cat "$2"; echo; echo "HOOK=$HOOK"; echo "$4" | tail -n +2; } >> "$SRT_LOG"
 exec sh -c "$4"
 """
@@ -110,6 +112,47 @@ def test_synchronous_file_methods(fake_srt, dirs):
     _host, project = dirs
     env = SRTExecutionEnvironment(cwd=str(project))
     assert env.get_fs().cat_file("secrets/key") == b"KEY"
+
+
+async def test_environment_works_after_leaving_it(fake_srt, dirs):
+    _host, project = dirs
+    env = SRTExecutionEnvironment(SandboxConfig(deny_read=["secrets"]), cwd=str(project))
+    async with env:
+        async with env:
+            pass
+        assert (await env.execute_command("echo outer")).stdout == "outer\n"
+        inside = fake_srt.read_text()
+        assert '"secrets"' in inside
+        fake_srt.unlink()
+    left = env._settings_file
+    assert not left.exists()
+    assert (await env.execute_command("echo outer")).stdout == "outer\n"
+    assert fake_srt.read_text() == inside  # the same rules as before
+    assert await env.get_fs()._exists("secrets/key")
+    again = env._settings_file
+    assert again.exists()
+    del env
+    gc.collect()
+    assert not again.exists()
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"env": {"A": "1"}}])
+@pytest.mark.parametrize("pty", [None, PtySize()])
+async def test_spawned_process_keeps_the_settings_file(fake_srt, dirs, kwargs, pty):
+    """The sandbox runtime reads it only after `spawn()` has returned."""
+    _host, project = dirs
+    env = SRTExecutionEnvironment(cwd=str(project))
+    settings_file = env._settings_file
+    handle = await env.spawn("echo spawned", pty=pty, **kwargs)
+    del env
+    gc.collect()
+    assert settings_file.exists()
+    async with handle:
+        output = b"".join([chunk async for chunk in handle.output()])
+        assert (output.strip(), await handle.wait()) == (b"spawned", 0)
+    del handle
+    gc.collect()
+    assert not settings_file.exists()
 
 
 @pytest.mark.parametrize("args", [None, ["-c", 'echo "$PWD $HOOK $OTHER"']])

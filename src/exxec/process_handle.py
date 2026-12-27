@@ -116,6 +116,8 @@ class ProcessHandle(ABC):
         self._returncode: int | None = None
         self._wait_task: asyncio.Task[int] | None = None
         self._closed = False
+        self._environment: object = None
+        """Kept alive as long as the handle, if the process needs something of it."""
 
     @property
     def is_pty(self) -> bool:

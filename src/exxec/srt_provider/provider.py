@@ -142,11 +142,6 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         Raises:
             RuntimeError: If a program for the sandbox is only found where the sandbox may write
         """
-        if not self._settings_file.exists():
-            self._settings_file = self._create_settings_file()
-            self._settings_finalizer = weakref.finalize(
-                self, _unlink_settings_file, self._settings_file
-            )
         await asyncio.to_thread(self._check_host_programs)
         return await super().__aenter__()
 
@@ -229,7 +224,9 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
             ValueError: If an environment variable name is not a valid identifier
         """
         if not cwd and not env:
-            return await super().spawn(command, args, pty=pty)
+            handle = await super().spawn(command, args, pty=pty)
+            handle._environment = self  # srt has yet to read the settings file
+            return handle
         lines: list[str] = []
         if cwd:
             directory = Path(self.cwd or ".").absolute() / cwd
@@ -247,7 +244,9 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         if values:
             lines.append(f"unset {' '.join(values)}")
         lines.append(build_command_line(command, args))
-        return await super().spawn("\n".join(lines), env=values, pty=pty)
+        handle = await super().spawn("\n".join(lines), env=values, pty=pty)
+        handle._environment = self
+        return handle
 
     def get_fs(self) -> SRTFS:
         """Get a filesystem whose operations run as commands of this environment.
@@ -287,6 +286,14 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
 
         return write_srt_settings(self.sandbox_config.to_srt_settings())
 
+    def _ensure_settings_file(self) -> None:
+        """Create the settings file again if it is gone, for use after leaving the environment."""
+        if not self._settings_file.exists():
+            self._settings_file = self._create_settings_file()
+            self._settings_finalizer = weakref.finalize(
+                self, _unlink_settings_file, self._settings_file
+            )
+
     def _cleanup_settings_file(self) -> None:
         """Remove temporary settings file."""
         self._settings_finalizer()
@@ -318,15 +325,23 @@ class SRTExecutionEnvironment(LocalExecutionEnvironment):
         return {**env, **{f"{_INNER_PREFIX}{k}": v for k, v in others.items()}, _RESTORE: restore}
 
     def wrap_command(self, command: str) -> str:
-        """Wrap command with srt sandbox."""
+        """Wrap command with srt sandbox.
+
+        The result names the settings file, which is deleted when the environment is left or
+        garbage collected: keep the environment while the command runs.
+        """
         # `-c`: srt takes a positional argument as a program name, not as a shell line
         return shlex.join(self._srt_argv(command))
 
     def wrap_argv(self, argv: list[str]) -> list[str]:
-        """Wrap a program invocation with srt sandbox."""
+        """Wrap a program invocation with srt sandbox.
+
+        As with `wrap_command()`, keep the environment while the program runs.
+        """
         return self._srt_argv(f"exec {shlex.join(argv)}")
 
     def _srt_argv(self, line: str) -> list[str]:
         self._check_host_programs()
+        self._ensure_settings_file()
         line = f'eval "${_RESTORE}"\n{line}'
         return ["srt", "--settings", str(self._settings_file), "-c", line]
