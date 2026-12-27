@@ -13,7 +13,7 @@ code = ["src/exxec/beam_provider/"]
 name = "Daytona SDK"
 type = "pypi"
 package = "daytona"
-pin = "2.19.0"
+pin = "2.20.0"
 url = "https://www.daytona.io/docs/"
 code = ["src/exxec/daytona_provider/"]
 

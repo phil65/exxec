@@ -99,7 +99,7 @@ Remote sandbox APIs, used through each vendor's Python SDK (versions in `[projec
 | Spec | URL | Targets | Code | Update check |
 |---|---|---|---|---|
 | Beam sandboxes (`beam-client>=0.2.187`) | https://docs.beam.cloud/v2/sandbox/overview | beam-client 0.2.245 (checked 2026-12-23) | `src/exxec/beam_provider/` | same URL |
-| Daytona (`daytona>=2.6`) | https://www.daytona.io/docs/ | daytona SDK 2.19, `AsyncDaytona().v2` namespace, Daytona Cloud only (checked 2026-12-25, not run live) | `src/exxec/daytona_provider/` | same URL |
+| Daytona (`daytona>=2.6`) | https://www.daytona.io/docs/ | daytona SDK 2.20, `AsyncDaytona().v2` namespace, Daytona Cloud only (checked 2026-12-27, not run live) | `src/exxec/daytona_provider/` | same URL |
 | E2B (`e2b>=2.62.0`) | https://e2b.dev/docs | SDK 2.68.1 (checked 2026-12-25) | `src/exxec/e2b_provider/` | same URL |
 | HopX (`hopx-ai>=0.3.8`) | https://docs.hopx.ai/ | SDK 0.5 (checked 2026-12-23) | `src/exxec/hopx_provider/` | same URL |
 | microsandbox (`microsandbox>=0.6.9`) | https://docs.microsandbox.dev/ | SDK 0.8.7 (checked 2026-12-25, not run in a VM) | `src/exxec/microsandbox_provider/` | same URL |
@@ -121,7 +121,8 @@ Remote sandbox APIs, used through each vendor's Python SDK (versions in `[projec
   sandbox's SSH gateway (`ssh_gateway_host` / `ssh_gateway_port`, user `<sandbox id>#<token>`).
   Since SDK 2.15 a sandbox that fails to start makes `create*()` raise
   `SandboxTerminalStateError` (with `sandbox_id`) instead of returning a handle:
-  `__aexit__` deletes it by id.
+  `__aexit__` deletes it by id. SDK 2.20 raises its subclass `QueueTimeoutError` for a create
+  that found no capacity in time; the same cleanup covers it.
 - `[tool.ty.analysis] allowed-unresolved-imports` lists `pyghostty`: its extra is
   platform-gated, so it may be missing from the venv.
 - `[tool.uv] override-dependencies` forces `websockets>=15` (added for beam-client vs the
