@@ -83,6 +83,14 @@ notes = "Checked 2026-12-25."
 url = "https://github.com/anthropic-experimental/sandbox-runtime"
 code = ["src/exxec/srt_provider/"]
 
+[[watch]]
+name = "Pyodide"
+type = "github-release"
+repo = "pyodide/pyodide"
+pin = "0.27.5"
+notes = "Pinned by upathtools' PyodideFS server script."
+code = ["src/exxec/pyodide_provider/"]
+
 [[tasks]]
 id = "test"
 name = "Run exxec unit tests"

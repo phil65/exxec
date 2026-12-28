@@ -107,7 +107,7 @@ Remote sandbox APIs, used through each vendor's Python SDK (versions in `[projec
 | HopX (`hopx-ai>=0.3.8`) | https://docs.hopx.ai/ | `.repodeck.toml` | `src/exxec/hopx_provider/` | same URL |
 | microsandbox (`microsandbox>=0.6.9`) | https://docs.microsandbox.dev/ | `.repodeck.toml` | `src/exxec/microsandbox_provider/` | same URL |
 | Modal Sandboxes (`modal>=1.4.0`) | https://modal.com/docs/guide/sandbox | `.repodeck.toml` | `src/exxec/modal_provider/` | same URL |
-| Pyodide (run under Deno) | https://pyodide.org/en/stable/ | 0.27.5, pinned by upathtools' `PyodideFS` server script (latest 314.0.8, checked 2026-12-23) | `src/exxec/pyodide_provider/` | same URL |
+| Pyodide (run under Deno) | https://pyodide.org/en/stable/ | `.repodeck.toml`, set by upathtools' `PyodideFS` server script | `src/exxec/pyodide_provider/` | same URL |
 | Sprites (`sprites-py>=0.5.1`) | https://docs.sprites.dev/ | `.repodeck.toml` | `src/exxec/sprites_provider/` | same URL |
 | Anthropic sandbox-runtime (`srt` CLI) | https://github.com/anthropic-experimental/sandbox-runtime | `.repodeck.toml` (users install any version) | `src/exxec/srt_provider/` | https://www.npmjs.com/package/@anthropic-ai/sandbox-runtime |
 | Vercel Sandbox (`vercel>=0.13.0`) | https://vercel.com/docs/vercel-sandbox | `.repodeck.toml` | `src/exxec/vercel_provider/` | same URL |
