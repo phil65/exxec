@@ -94,6 +94,9 @@ uv run mknodes build          # docs
 
 ## Specs
 
+`.repodeck.toml` has the upstreams with their pins (`[[watch]]`) and the recurring jobs with their steps
+(`[[tasks]]`, e.g. `test`): look there before a sync.
+
 Remote sandbox APIs, used through each vendor's Python SDK (versions in `[project.optional-dependencies]`). Local backends (local, docker via testcontainers, ssh, mock) are not listed.
 
 | Spec | URL | Targets | Code | Update check |
