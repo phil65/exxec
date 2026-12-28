@@ -6,6 +6,7 @@ name = "Beam SDK"
 type = "pypi"
 package = "beam-client"
 pin = "0.2.245"
+notes = "Checked 2026-12-23."
 url = "https://docs.beam.cloud/v2/sandbox/overview"
 code = ["src/exxec/beam_provider/"]
 
@@ -14,6 +15,7 @@ name = "Daytona SDK"
 type = "pypi"
 package = "daytona"
 pin = "2.20.0"
+notes = "Checked 2026-12-27, not run live."
 url = "https://www.daytona.io/docs/"
 code = ["src/exxec/daytona_provider/"]
 
@@ -22,6 +24,7 @@ name = "E2B SDK"
 type = "pypi"
 package = "e2b"
 pin = "2.68.1"
+notes = "Checked 2026-12-25."
 url = "https://e2b.dev/docs"
 code = ["src/exxec/e2b_provider/"]
 
@@ -30,6 +33,7 @@ name = "HopX SDK"
 type = "pypi"
 package = "hopx-ai"
 pin = "0.5.0"
+notes = "Checked 2026-12-23."
 url = "https://docs.hopx.ai/"
 code = ["src/exxec/hopx_provider/"]
 
@@ -38,6 +42,7 @@ name = "microsandbox SDK"
 type = "pypi"
 package = "microsandbox"
 pin = "0.8.7"
+notes = "Checked 2026-12-25, not run in a VM."
 url = "https://docs.microsandbox.dev/"
 code = ["src/exxec/microsandbox_provider/"]
 
@@ -46,6 +51,7 @@ name = "Modal SDK"
 type = "pypi"
 package = "modal"
 pin = "1.7.1"
+notes = "Checked 2026-12-25."
 url = "https://modal.com/docs/guide/sandbox"
 code = ["src/exxec/modal_provider/"]
 
@@ -54,6 +60,7 @@ name = "Sprites SDK"
 type = "pypi"
 package = "sprites-py"
 pin = "0.9.0"
+notes = "Checked 2026-12-25."
 url = "https://docs.sprites.dev/"
 code = ["src/exxec/sprites_provider/"]
 
@@ -62,6 +69,7 @@ name = "Vercel Sandbox SDK"
 type = "pypi"
 package = "vercel"
 pin = "0.13.8"
+notes = "Checked 2026-12-25, with vercel-sandbox 1.5.1."
 url = "https://vercel.com/docs/vercel-sandbox"
 code = ["src/exxec/vercel_provider/"]
 
@@ -71,6 +79,7 @@ type = "npm"
 package = "@anthropic-ai/sandbox-runtime"
 dist_tag = "latest"
 pin = "0.0.84"
+notes = "Checked 2026-12-25."
 url = "https://github.com/anthropic-experimental/sandbox-runtime"
 code = ["src/exxec/srt_provider/"]
 
