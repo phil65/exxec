@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
@@ -24,8 +25,11 @@ if TYPE_CHECKING:
     from exxec.srt_provider.writable_area import WritableArea
 
 
-SRT_PROGRAMS = ("srt", "node", "npm", "bwrap", "socat", "rg", "which", "bash", "env")
-"""What sets up the sandbox (bwrap and socat on Linux, npm if srt misses a part of its own)."""
+SRT_PROGRAMS = (
+    *("srt", "node", "npm", "rg", "which", "bash", "env"),
+    *(() if sys.platform == "darwin" else ("bwrap", "socat")),
+)
+"""What sets up the sandbox (npm if srt misses a part of its own; macOS has a sandbox itself)."""
 
 SEARCH_PATHS = ("PATH", "LD_LIBRARY_PATH")
 """Variables naming the directories that programs and libraries are loaded from."""
